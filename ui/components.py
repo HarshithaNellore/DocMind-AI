@@ -3,9 +3,9 @@ from auth.auth_handler import logout_user
 
 def render_header(title: str, subtitle: str = None):
     """Renders a clean, structured header."""
-    st.markdown(f'<h1 class="clean-title">{title}</h1>', unsafe_allow_html=True)
+    st.title(title)
     if subtitle:
-        st.markdown(f'<p class="clean-subtitle">{subtitle}</p>', unsafe_allow_html=True)
+        st.caption(subtitle)
     st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin-top: 1rem; margin-bottom: 2rem;'>", unsafe_allow_html=True)
 
 def render_sidebar():
@@ -19,7 +19,8 @@ def render_sidebar():
         """, unsafe_allow_html=True)
         
         username = st.session_state.get('username', 'User')
-        st.markdown(f"<p style='color: #94a3b8; font-size: 0.875rem; font-weight: 500;'>Welcome back, <span style='color: #f8fafc;'>{username}</span></p>", unsafe_allow_html=True)
+        st.markdown("Welcome back")
+        st.caption(username)
         
         st.markdown("<hr style='margin: 1.5rem 0;'>", unsafe_allow_html=True)
         

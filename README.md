@@ -1,6 +1,6 @@
 # DocMind AI 🧠
 
-DocMind AI is a production-ready, AI-powered document assistant that allows users to upload PDF, DOCX, and TXT files and ask questions about their content in natural language. It leverages **Retrieval-Augmented Generation (RAG)** to analyze uploaded documents, find the most relevant information, and use Google's Gemini AI to generate accurate, context-based answers.
+DocMind AI is an AI-powered document assistant for uploading PDF, DOCX, and TXT files and asking questions about their content using retrieval-augmented generation (RAG). It is an actively developed application; review the deployment limitations below before exposing it to end users.
 
 ![DocMind AI Banner](https://img.shields.io/badge/Status-Active-success) ![Python](https://img.shields.io/badge/Python-3.12-blue) ![Streamlit](https://img.shields.io/badge/Streamlit-1.38-red)
 
@@ -10,14 +10,14 @@ DocMind AI is a production-ready, AI-powered document assistant that allows user
 - **Intelligent RAG Pipeline:** Uses `all-MiniLM-L6-v2` local embeddings and `ChromaDB` for fast, accurate vector search.
 - **Conversational Memory:** Context-aware chat sessions.
 - **Isolated Document Chats:** Every document has its own dedicated, database-persisted chat history. The AI never mixes contexts between different documents.
-- **Secure Authentication:** Full user registration and login system backed by MySQL and `bcrypt` password hashing.
+- **Account authentication:** User registration and login backed by MySQL and `bcrypt` password hashing, with basic in-process login throttling.
 - **Premium UI:** A clean, structured, enterprise-grade dark mode interface built on Streamlit with custom CSS.
 
 ## 🛠️ Technology Stack
 
-- **Frontend:** Streamlit, Custom HTML/CSS
+- **Frontend:** Streamlit, custom CSS
 - **Backend/LLM Engine:** LangChain, Google Gemini API (`gemini-3.6-flash`)
-- **Vector Database:** ChromaDB (Local persistent storage)
+- **Vector Database:** ChromaDB (local persistent storage for development)
 - **Relational Database:** MySQL (User Auth, Metadata, Chat Session persistence)
 - **Embeddings:** HuggingFace `sentence-transformers`
 - **Document Processing:** PyMuPDF (fitz), python-docx
@@ -25,7 +25,7 @@ DocMind AI is a production-ready, AI-powered document assistant that allows user
 ## 🚀 Installation & Setup
 
 ### 1. Prerequisites
-- Python 3.9+
+- Python 3.10+
 - MySQL Server installed and running locally (or remotely)
 - A Google Gemini API Key (Get one from [Google AI Studio](https://aistudio.google.com/))
 
@@ -61,7 +61,7 @@ CREATE DATABASE docmind_db;
 ```bash
 streamlit run app.py
 ```
-The application will be available at `http://localhost:8502`.
+The application will be available at `http://localhost:8501` (Streamlit's default port).
 
 ## 📖 Usage Guide
 
@@ -71,5 +71,17 @@ The application will be available at `http://localhost:8502`.
 4. **Summarize:** Click the "Summarize Document" button to instantly get a high-level overview of the selected file.
 5. **Manage:** View and delete your documents from the Dashboard. Deleting a document securely removes its file, vector embeddings, and entire chat history.
 
-## 🔒 Security Note
-This project uses `.gitignore` to prevent sensitive files like your `.env` (containing API keys and DB passwords) and local `data/` folders from being pushed to version control. Never commit your `.env` file!
+## Deployment notes
+
+- Configure `MYSQL_URL` and `GOOGLE_API_KEY` as environment secrets. `MYSQL_URL` is required; the app intentionally has no passwordless database fallback. `MAX_FILE_SIZE_MB` and `DOCMIND_DATA_DIR` can be set in the environment.
+- `.env` and local data directories are ignored by Git. Never commit real credentials. Use a least-privilege database account and rotate exposed secrets.
+- The default ChromaDB and upload directories are local disk. They are not suitable for ephemeral or multi-instance hosts. Before deploying there, use durable shared object storage and a production vector database, plus backups and restore procedures.
+- `Base.metadata.create_all()` is currently used for local startup. Add schema migrations before evolving production databases. Back up the database before updates.
+- Basic login throttling is in process memory and resets on restart; enforce rate limits at the reverse proxy or identity provider for a multi-worker deployment.
+- Documents are sent to Google's Gemini service when users chat or request summaries. Publish a privacy/retention policy and obtain any required user consent before processing customer data.
+- This authenticated Streamlit app is not a public SEO landing page. If public discovery is required, add a separate landing site with metadata and robots directives. Streamlit's usage telemetry is disabled in `.streamlit/config.toml`; configure privacy-conscious product analytics and error monitoring explicitly if needed.
+- Use an HTTPS reverse proxy, health checks, monitored logs, resource limits, and a tested backup/restore plan. The app has no dedicated offline mode; transient failures show retry guidance.
+
+## Security note
+
+Uploaded files are checked against the selected file type and size limit, and stored under generated internal names. This is not a malware scanning service. Keep uploads private, restrict access to storage, and define a retention/deletion policy before inviting real users.

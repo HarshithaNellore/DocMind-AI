@@ -6,6 +6,9 @@ from auth.database import SessionLocal
 from auth.models import Document, ChatSession, ChatMessage
 from langchain_core.messages import HumanMessage, AIMessage
 from datetime import datetime
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 # ─── Database helpers ────────────────────────────────────────────────
@@ -22,13 +25,15 @@ def _get_or_create_session(db, document_id: int) -> ChatSession:
 
 
 def _load_messages(db, session_id: int) -> list[ChatMessage]:
-    """Load all messages for a session, ordered chronologically."""
-    return (
+    """Load the latest 200 messages, ordered chronologically."""
+    latest = (
         db.query(ChatMessage)
         .filter(ChatMessage.session_id == session_id)
-        .order_by(ChatMessage.created_at)
+        .order_by(ChatMessage.created_at.desc())
+        .limit(200)
         .all()
     )
+    return list(reversed(latest))
 
 
 def _save_message(db, session_id: int, role: str, content: str):
@@ -78,14 +83,7 @@ def show_chat_page():
         return
 
     # Build lookup structures — keyed by document.id (unique, stable)
-    doc_id_map = {}       # display_name -> document.id
-    doc_filename_map = {} # document.id  -> internal filename (for retriever)
-    display_names = []
-
-    for doc in user_docs:
-        display_names.append(doc.original_name)
-        doc_id_map[doc.original_name] = doc.id
-        doc_filename_map[doc.id] = doc.filename
+    docs_by_id = {doc.id: doc for doc in user_docs}
 
     # ── Document selector ────────────────────────────────────────────
     col_chat, col_controls = st.columns([3, 1])
@@ -93,11 +91,14 @@ def show_chat_page():
     with col_controls:
         selected_display = st.selectbox(
             "📂 Chat with:",
-            display_names,
+            list(docs_by_id),
+            format_func=lambda doc_id: docs_by_id[doc_id].original_name,
             key="doc_chat_selector",
         )
-        active_doc_id = doc_id_map[selected_display]
-        active_filename = doc_filename_map[active_doc_id]
+        active_doc = docs_by_id[selected_display]
+        active_doc_id = active_doc.id
+        active_filename = active_doc.filename
+        selected_display = active_doc.original_name
 
         # ── Load this document's session & messages from DB ──────────
         db = SessionLocal()
@@ -110,12 +111,21 @@ def show_chat_page():
 
         # Action buttons
         if st.button("🗑️ Clear Chat", use_container_width=True):
-            db = SessionLocal()
-            try:
-                _clear_messages(db, session_id)
-            finally:
-                db.close()
-            st.rerun()
+            st.session_state["pending_clear_chat"] = session_id
+        if st.session_state.get("pending_clear_chat") == session_id:
+            st.warning("Clear the full conversation for this document?")
+            confirm, cancel = st.columns(2)
+            if confirm.button("Confirm clear", key=f"confirm_clear_{session_id}"):
+                st.session_state.pop("pending_clear_chat", None)
+                db = SessionLocal()
+                try:
+                    _clear_messages(db, session_id)
+                finally:
+                    db.close()
+                st.rerun()
+            if cancel.button("Cancel", key=f"cancel_clear_{session_id}"):
+                st.session_state.pop("pending_clear_chat", None)
+                st.rerun()
 
         if st.button("📄 Summarize", use_container_width=True, type="primary"):
             with st.spinner("Generating summary..."):
@@ -132,8 +142,9 @@ def show_chat_page():
                     finally:
                         db.close()
                     st.rerun()
-                except Exception as e:
-                    st.error(f"Summarization failed: {e}")
+                except Exception:
+                    logger.exception("Document summary failed for user %s", user_id)
+                    st.error("The summary could not be generated. Check your connection and try again.")
 
         st.markdown("---")
         st.caption(f"💬 **{selected_display}**")
@@ -142,16 +153,7 @@ def show_chat_page():
     # ── Display chat history (from DB, for THIS document only) ───────
     with col_chat:
         if not db_messages:
-            st.markdown(
-                f"""
-                <div style="text-align:center; padding: 3rem 1rem; color: #94a3b8;">
-                    <p style="font-size: 2.5rem; margin-bottom: 0.5rem;">💬</p>
-                    <p style="font-size: 1.1rem;">Start a conversation with <b>{selected_display}</b></p>
-                    <p>Ask questions, request summaries, or extract specific information.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+            st.info(f"Start a conversation with **{selected_display}**. Ask a question or request a summary.")
         else:
             for msg in db_messages:
                 if msg.role == "user":
@@ -177,7 +179,7 @@ def show_chat_page():
             with st.spinner("Thinking..."):
                 try:
                     # Build LangChain history from DB (excludes the prompt we just saved)
-                    lc_history = _db_messages_to_langchain(db_messages)
+                    lc_history = _db_messages_to_langchain(db_messages[-20:])
 
                     retriever = get_retriever(user_id, active_filename)
                     rag_chain = get_conversational_rag_chain(retriever)
@@ -197,5 +199,6 @@ def show_chat_page():
                     finally:
                         db.close()
 
-                except Exception as e:
-                    st.error(f"Error generating response: {e}")
+                except Exception:
+                    logger.exception("Chat response failed for user %s", user_id)
+                    st.error("A response could not be generated. Your question is saved; check your connection and try again.")

@@ -1,5 +1,4 @@
 import streamlit as st
-import time
 from auth.auth_handler import login_user, register_user, is_valid_email
 from ui.styles import apply_custom_styles
 
@@ -33,12 +32,10 @@ def show_auth_page():
                         st.error("Please enter both username and password.")
                     else:
                         with st.spinner("Authenticating..."):
-                            time.sleep(0.5) # Slight delay for UX
                             success = login_user(login_username, login_password)
                             if success:
                                 st.success("Login successful!")
                                 st.session_state['page'] = 'dashboard'
-                                time.sleep(0.5)
                                 st.rerun()
                             else:
                                 st.error("Invalid username or password.")
@@ -58,8 +55,8 @@ def show_auth_page():
                         st.error("Please enter a valid email address.")
                     elif reg_password != reg_confirm:
                         st.error("Passwords do not match.")
-                    elif len(reg_password) < 6:
-                        st.error("Password must be at least 6 characters long.")
+                    elif len(reg_password) < 12:
+                        st.error("Use a password with at least 12 characters.")
                     else:
                         with st.spinner("Creating account..."):
                             success, msg = register_user(reg_username, reg_email, reg_password)

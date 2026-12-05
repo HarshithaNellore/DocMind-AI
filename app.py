@@ -26,26 +26,35 @@ def main():
     
     # Initialize DB on startup
     if 'db_initialized' not in st.session_state:
-        init_db()
+        try:
+            init_db()
+        except Exception:
+            logger.exception("Database initialization failed")
+            st.error("DocMind could not connect to its database. Check the deployment configuration and try again.")
+            st.stop()
         st.session_state['db_initialized'] = True
         logger.info("Application started and DB initialized.")
 
     # Check authentication
-    if not st.session_state.get('authenticated', False):
-        show_auth_page()
-    else:
-        render_sidebar()
-        
-        page = st.session_state.get('page', 'dashboard')
-        
-        if page == 'dashboard':
-            show_dashboard()
-        elif page == 'upload':
-            show_upload_page()
-        elif page == 'chat':
-            show_chat_page()
+    try:
+        if not st.session_state.get('authenticated', False):
+            show_auth_page()
         else:
-            show_dashboard()
+            render_sidebar()
+
+            page = st.session_state.get('page', 'dashboard')
+
+            if page == 'dashboard':
+                show_dashboard()
+            elif page == 'upload':
+                show_upload_page()
+            elif page == 'chat':
+                show_chat_page()
+            else:
+                show_dashboard()
+    except Exception:
+        logger.exception("Unhandled page error")
+        st.error("Something went wrong while loading this page. Refresh and try again.")
 
 if __name__ == "__main__":
     main()

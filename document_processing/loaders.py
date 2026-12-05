@@ -1,5 +1,5 @@
 import os
-import fitz  # PyMuPDF
+import pymupdf  # PyMuPDF
 from docx import Document as DocxDocument
 from langchain_core.documents import Document
 from utils.logger import get_logger
@@ -10,7 +10,7 @@ def load_pdf(file_path: str) -> list[Document]:
     """Extracts text from a PDF file using PyMuPDF and returns LangChain Documents."""
     documents = []
     try:
-        doc = fitz.open(file_path)
+        doc = pymupdf.open(file_path)
         for page_num in range(len(doc)):
             page = doc.load_page(page_num)
             text = page.get_text()

@@ -1,8 +1,11 @@
 import streamlit as st
 import os
+from utils.logger import get_logger
 from ui.components import render_header
 from document_processing.processor import DocumentProcessor
 from config.settings import MAX_FILE_SIZE_MB, SUPPORTED_EXTENSIONS
+
+logger = get_logger(__name__)
 
 def show_upload_page():
     render_header("Upload Documents", "Add new PDFs, DOCX, or TXT files to your knowledge base")
@@ -24,7 +27,8 @@ def show_upload_page():
     uploaded_files = st.file_uploader(
         "Drop files here to upload", 
         type=[ext.replace('.', '') for ext in SUPPORTED_EXTENSIONS],
-        accept_multiple_files=True
+        accept_multiple_files=True,
+        help=f"Select PDF, DOCX, or TXT files up to {MAX_FILE_SIZE_MB} MB each."
     )
     
     if uploaded_files:
@@ -37,7 +41,7 @@ def show_upload_page():
             for i, file in enumerate(uploaded_files):
                 file_size_mb = file.size / (1024 * 1024)
                 if file_size_mb > MAX_FILE_SIZE_MB:
-                    st.error(f"File {file.name} exceeds {MAX_FILE_SIZE_MB}MB limit.")
+                    st.error(f"{file.name} is larger than the {MAX_FILE_SIZE_MB} MB limit.")
                     continue
                     
                 status_text.text(f"Processing {file.name} ({i+1}/{total_files})...")
@@ -46,10 +50,12 @@ def show_upload_page():
                     with st.spinner(f"Extracting and embedding {file.name}..."):
                         processor.process_file(file)
                     st.success(f"Successfully processed {file.name}")
-                except Exception as e:
-                    st.error(f"Error processing {file.name}: {str(e)}")
+                except ValueError as e:
+                    st.error(f"Could not process {file.name}: {e}")
+                except Exception:
+                    logger.exception("Upload processing failed for user %s", user_id)
+                    st.error(f"Could not process {file.name}. Your file was not added; please retry or use a different file.")
                     
                 progress_bar.progress((i + 1) / total_files)
                 
-            status_text.text("All documents processed!")
-            st.balloons()
+            status_text.text("Processing finished. Review the status above for each file.")

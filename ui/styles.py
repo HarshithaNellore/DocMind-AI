@@ -5,13 +5,11 @@ def apply_custom_styles():
     st.markdown(
         """
         <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
         /* Global Styles */
         .stApp {
             background-color: #0f172a;
             color: #e2e8f0;
-            font-family: 'Inter', sans-serif;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         }
         
         /* Sidebar */
@@ -22,7 +20,7 @@ def apply_custom_styles():
         
         /* Typography */
         h1, h2, h3, h4, h5, h6 {
-            font-family: 'Inter', sans-serif !important;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
             font-weight: 600 !important;
             color: #f8fafc !important;
             letter-spacing: -0.025em;
@@ -79,7 +77,7 @@ def apply_custom_styles():
             border: 1px solid rgba(255, 255, 255, 0.1) !important;
             border-radius: 6px !important;
             color: #f8fafc !important;
-            font-family: 'Inter', sans-serif !important;
+            font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
             transition: border-color 0.15s ease-in-out, box-shadow 0.15s ease-in-out !important;
         }
         
@@ -87,6 +85,22 @@ def apply_custom_styles():
         .stTextArea > div > div > textarea:focus {
             border-color: #3b82f6 !important;
             box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2) !important;
+        }
+
+        :focus-visible {
+            outline: 3px solid #93c5fd !important;
+            outline-offset: 2px !important;
+        }
+
+        @media (max-width: 768px) {
+            .block-container { padding: 1rem 1rem 3rem !important; }
+            h1 { font-size: 1.8rem !important; }
+            .stat-value { font-size: 1.5rem; }
+            .stChatMessage { padding: 0.85rem !important; }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
         }
 
         /* Cards/Containers */

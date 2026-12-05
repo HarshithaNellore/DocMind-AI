@@ -10,7 +10,7 @@ logger = get_logger(__name__)
 
 # Create the SQLAlchemy engine
 try:
-    engine = create_engine(MYSQL_URL, pool_pre_ping=True)
+    engine = create_engine(MYSQL_URL, pool_pre_ping=True, pool_recycle=1800, hide_parameters=True)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 except Exception as e:
     logger.error(f"Failed to initialize database engine: {e}")
