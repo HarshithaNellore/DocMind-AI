@@ -3,7 +3,7 @@ from sqlalchemy.orm import sessionmaker
 from auth.models import Base, User, Document, ChatSession, ChatMessage
 from config.settings import MYSQL_URL
 import bcrypt
-from datetime import datetime
+from datetime import datetime, timezone
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -57,10 +57,26 @@ def authenticate_user(db, username: str, password: str) -> User:
         return None
         
     if bcrypt.checkpw(password.encode('utf-8'), user.password_hash.encode('utf-8')):
-        user.last_login = datetime.utcnow()
+        user.last_login = datetime.now(timezone.utc).replace(tzinfo=None)
         db.commit()
         return user
     return None
+
+def authenticate_user_by_email(db, email: str, password: str) -> User | None:
+    """Authenticates a user by email and updates last_login."""
+    user = db.query(User).filter(User.email == email).first()
+    if not user:
+        return None
+
+    if bcrypt.checkpw(password.encode('utf-8'), user.password_hash.encode('utf-8')):
+        user.last_login = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.commit()
+        db.refresh(user)
+        return user
+    return None
+
+def get_user_by_id(db, user_id: int) -> User | None:
+    return db.query(User).filter(User.id == user_id).first()
 
 def get_user_by_username(db, username: str) -> User:
     return db.query(User).filter(User.username == username).first()

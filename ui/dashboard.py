@@ -67,7 +67,7 @@ def show_dashboard():
                                 # Re-fetch by both identifiers so a stale UI cannot delete another user's file.
                                 owned_doc = db.query(Document).filter_by(id=doc.id, user_id=user_id).first()
                                 if owned_doc:
-                                    delete_document(user_id, owned_doc.filename)
+                                    delete_document(user_id, owned_doc.filename, document_id=owned_doc.id)
                                     file_path = os.path.join(UPLOAD_DIR, os.path.basename(owned_doc.filename))
                                     if os.path.exists(file_path):
                                         os.remove(file_path)

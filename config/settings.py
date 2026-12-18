@@ -19,7 +19,9 @@ UPLOAD_DIR = str(DATA_DIR / "uploads")
 
 # RAG & Embeddings
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
-GEMINI_MODEL_NAME = "gemini-3.6-flash"
+GEMINI_MODEL_NAME = os.getenv("GEMINI_MODEL_NAME", "gemini-3.6-flash")
+GEMINI_TIMEOUT_SECONDS = int(os.getenv("GEMINI_TIMEOUT_SECONDS", "45"))
+RETRIEVAL_STRATEGY = os.getenv("RETRIEVAL_STRATEGY", "semantic").strip().lower()
 CHUNK_SIZE = 512
 CHUNK_OVERLAP = 100
 

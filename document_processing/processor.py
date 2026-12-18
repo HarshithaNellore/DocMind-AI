@@ -1,15 +1,16 @@
+import io
 import os
+import time
 import uuid
 import zipfile
-import io
 import pymupdf
 
-from document_processing.loaders import load_document
-from document_processing.chunker import chunk_documents
-from rag.vector_store import add_documents, delete_document
 from auth.database import SessionLocal
 from auth.models import Document as DBDocument
-from config.settings import UPLOAD_DIR, MAX_FILE_SIZE_MB, SUPPORTED_EXTENSIONS
+from config.settings import MAX_FILE_SIZE_MB, SUPPORTED_EXTENSIONS, UPLOAD_DIR
+from document_processing.chunker import chunk_documents
+from document_processing.loaders import load_document
+from rag.vector_store import add_documents, delete_document
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -19,7 +20,8 @@ class DocumentProcessor:
     def __init__(self, user_id: int):
         self.user_id = user_id
 
-    def process_file(self, uploaded_file) -> DBDocument:
+    def process_file(self, uploaded_file, db=None) -> DBDocument:
+        t_start = time.perf_counter()
         original_name = os.path.basename(uploaded_file.name).strip()
         file_ext = os.path.splitext(original_name)[1].lower()
         content = uploaded_file.getbuffer()
@@ -60,6 +62,10 @@ class DocumentProcessor:
         safe_filename = f"{self.user_id}_{uuid.uuid4().hex}{file_ext}"
         file_path = os.path.join(UPLOAD_DIR, safe_filename)
         vector_write_started = False
+        assigned_doc_id: int | None = None
+
+        owns_session = db is None
+        session = SessionLocal() if owns_session else db
         try:
             with open(file_path, "wb") as output:
                 output.write(content)
@@ -78,38 +84,54 @@ class DocumentProcessor:
             if not chunks:
                 raise ValueError("No searchable text could be extracted from this file.")
 
-            # Ensure vector metadata uses the generated unique document key.
-            for chunk in chunks:
-                chunk.metadata["source"] = safe_filename
-            vector_write_started = True
-            add_documents(self.user_id, chunks)
+            # Flush Document row inside transaction to obtain stable unique document_id before indexing.
+            db_doc = DBDocument(
+                filename=safe_filename,
+                original_name=original_name,
+                file_type=file_ext[1:],
+                file_size=len(content) / (1024 * 1024),
+                page_count=page_count,
+                user_id=self.user_id,
+            )
+            session.add(db_doc)
+            session.flush()
+            assigned_doc_id = db_doc.id
 
-            db = SessionLocal()
-            try:
-                db_doc = DBDocument(
-                    filename=safe_filename,
-                    original_name=original_name,
-                    file_type=file_ext[1:],
-                    file_size=len(content) / (1024 * 1024),
-                    page_count=page_count,
-                    user_id=self.user_id,
-                )
-                db.add(db_doc)
-                db.commit()
-                db.refresh(db_doc)
-                return db_doc
-            except Exception:
-                db.rollback()
-                raise
-            finally:
-                db.close()
+            chunk_ids: list[str] = []
+            for idx, chunk in enumerate(chunks):
+                chunk.metadata["source"] = safe_filename
+                chunk.metadata["document_id"] = assigned_doc_id
+                chunk.metadata["user_id"] = self.user_id
+                chunk_ids.append(f"doc_{assigned_doc_id}_chunk_{idx}")
+
+            vector_write_started = True
+            t_embed = time.perf_counter()
+            add_documents(self.user_id, chunks, ids=chunk_ids)
+            embed_ms = round((time.perf_counter() - t_embed) * 1000.0, 2)
+
+            session.commit()
+            session.refresh(db_doc)
+
+            total_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+            logger.info(
+                "Ingested document_id=%s chunks=%s embed_ms=%.2f total_ms=%.2f",
+                db_doc.id,
+                len(chunks),
+                embed_ms,
+                total_ms,
+            )
+            return db_doc
         except Exception as exc:
+            session.rollback()
             if vector_write_started:
                 try:
-                    delete_document(self.user_id, safe_filename)
+                    delete_document(self.user_id, safe_filename, document_id=assigned_doc_id)
                 except Exception:
                     logger.exception("Could not clean up vector data for failed document %s", safe_filename)
             if os.path.exists(file_path):
                 os.remove(file_path)
             logger.exception("Failed to process uploaded document %s", safe_filename)
             raise exc
+        finally:
+            if owns_session:
+                session.close()

@@ -54,3 +54,25 @@ class ChatMessage(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     session = relationship("ChatSession", back_populates="messages")
+    citations = relationship(
+        "ChatCitation",
+        back_populates="message",
+        cascade="all, delete-orphan",
+        order_by="ChatCitation.id",
+    )
+
+
+class ChatCitation(Base):
+    """Persisted source citation linked to an assistant ChatMessage and Document."""
+
+    __tablename__ = 'chat_citations'
+
+    id = Column(Integer, primary_key=True, index=True)
+    message_id = Column(Integer, ForeignKey('chat_messages.id', ondelete='CASCADE'), nullable=False, index=True)
+    document_id = Column(Integer, ForeignKey('documents.id', ondelete='CASCADE'), nullable=False, index=True)
+    document_name = Column(String(255), nullable=False)
+    page = Column(Integer, nullable=True)
+    chunk_id = Column(String(64), nullable=True)
+    excerpt = Column(Text, nullable=False)
+
+    message = relationship("ChatMessage", back_populates="citations")

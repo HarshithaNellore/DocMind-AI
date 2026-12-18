@@ -130,7 +130,7 @@ def show_chat_page():
         if st.button("📄 Summarize", use_container_width=True, type="primary"):
             with st.spinner("Generating summary..."):
                 try:
-                    retriever = get_retriever(user_id, active_filename)
+                    retriever = get_retriever(user_id, active_filename, document_id=active_doc_id)
                     docs = retriever.invoke("summarize the main points")
                     summary_chain = get_summary_chain()
                     response = summary_chain.invoke({"context": docs})
@@ -181,7 +181,7 @@ def show_chat_page():
                     # Build LangChain history from DB (excludes the prompt we just saved)
                     lc_history = _db_messages_to_langchain(db_messages[-20:])
 
-                    retriever = get_retriever(user_id, active_filename)
+                    retriever = get_retriever(user_id, active_filename, document_id=active_doc_id)
                     rag_chain = get_conversational_rag_chain(retriever)
 
                     response = rag_chain.invoke({
