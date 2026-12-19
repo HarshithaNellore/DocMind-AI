@@ -4,15 +4,17 @@ import chromadb
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document as LCDocument
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from api.core.config import APISettings
 from api.dependencies.database import get_db
 from api.main import create_app
+from auth.migrate import run_schema_migrations
 from auth.models import Base, ChatCitation, ChatMessage, ChatSession, Document as DBDocument
 from document_processing import processor as processor_module
+from rag import embeddings as embeddings_module
 from rag import migration as migration_module
 from rag import retriever as retriever_module
 from rag import vector_store as vector_store_module
@@ -388,3 +390,131 @@ def test_concurrent_uploads_and_chat_requests(tmp_path, monkeypatch):
         print(f"CONCURRENCY_BENCHMARK upload_4_ms={upload_ms} chat_6_ms={chat_ms}")
 
     engine.dispose()
+
+
+def test_alembic_fresh_legacy_and_idempotent_upgrades(tmp_path):
+    # 1. Fresh empty database initializes cleanly to Alembic head
+    fresh_url = f"sqlite:///{tmp_path / 'fresh.db'}"
+    assert run_schema_migrations(fresh_url) == "initialized_fresh"
+    fresh_engine = create_engine(fresh_url)
+    try:
+        fresh_tables = set(inspect(fresh_engine).get_table_names())
+        assert {"users", "documents", "chat_sessions", "chat_messages", "chat_citations", "alembic_version"} <= fresh_tables
+    finally:
+        fresh_engine.dispose()
+
+    # Re-running on an Alembic-managed database is an idempotent no-op
+    assert run_schema_migrations(fresh_url) == "upgraded_from_alembic"
+
+    # 2. Legacy pre-Phase-8 database (existing users/docs/messages, no chat_citations, no alembic_version)
+    legacy_url = f"sqlite:///{tmp_path / 'legacy_pre_citations.db'}"
+    legacy_engine = create_engine(legacy_url)
+    try:
+        # Create only Phase 1-7 tables without chat_citations
+        Base.metadata.create_all(
+            bind=legacy_engine,
+            tables=[
+                Base.metadata.tables["users"],
+                Base.metadata.tables["documents"],
+                Base.metadata.tables["chat_sessions"],
+                Base.metadata.tables["chat_messages"],
+            ],
+        )
+        with legacy_engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO users (id, username, email, password_hash) VALUES (1, 'legacy_u', 'legacy@example.com', 'hash')"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO documents (id, filename, original_name, file_type, file_size, user_id) VALUES (1, '1_old.txt', 'old.txt', '.txt', 0.1, 1)"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO chat_sessions (id, document_id) VALUES (1, 1)"
+            )
+            conn.exec_driver_sql(
+                "INSERT INTO chat_messages (id, session_id, role, content) VALUES (1, 1, 'user', 'Hello legacy'), (2, 1, 'assistant', 'Legacy answer')"
+            )
+    finally:
+        legacy_engine.dispose()
+
+    assert run_schema_migrations(legacy_url) == "upgraded_legacy_pre_citations"
+
+    verify_engine = create_engine(legacy_url)
+    try:
+        tables = set(inspect(verify_engine).get_table_names())
+        assert {"chat_citations", "alembic_version"} <= tables
+        with verify_engine.connect() as conn:
+            msg_count = conn.exec_driver_sql("SELECT COUNT(*) FROM chat_messages").scalar()
+            doc_count = conn.exec_driver_sql("SELECT COUNT(*) FROM documents").scalar()
+            assert msg_count == 2
+            assert doc_count == 1
+    finally:
+        verify_engine.dispose()
+
+    # Second run stays safe and preserves existing rows
+    assert run_schema_migrations(legacy_url) == "upgraded_from_alembic"
+
+
+def test_embedding_preload_startup_and_readiness_failure_handling(tmp_path, monkeypatch):
+    chroma_dir = tmp_path / "preload_chroma"
+    chroma_dir.mkdir()
+    isolated_chroma = chromadb.PersistentClient(path=str(chroma_dir))
+    monkeypatch.setattr(vector_store_module, "chroma_client", isolated_chroma)
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    PreloadSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+    def _build_app():
+        settings = APISettings(
+            app_env="development",
+            jwt_secret_key=TEST_JWT_SECRET,
+            preload_embeddings=True,
+            _env_file=None,
+        )
+        application = create_app(settings=settings)
+
+        def override_get_db():
+            db = PreloadSessionLocal()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        application.dependency_overrides[get_db] = override_get_db
+        return application
+
+    embeddings_module.clear_embeddings_cache()
+    try:
+        # 1. Successful startup preload sets loaded status and reports ready
+        monkeypatch.setattr(embeddings_module, "HuggingFaceEmbeddings", lambda **_kw: _DeterministicEmbeddings())
+        app_ok = _build_app()
+        with TestClient(app_ok) as client:
+            res = client.get("/api/health/ready")
+            assert res.status_code == 200
+            body = res.json()
+            assert body["status"] == "ready"
+            assert body["checks"]["embeddings"]["status"] == "ok"
+            assert embeddings_module.get_embeddings_status()["loaded"] is True
+
+        # 2. Failed preload reports 503 unavailable cleanly without leaking secrets/exceptions
+        embeddings_module.clear_embeddings_cache()
+
+        def _broken_hf(**_kw):
+            raise RuntimeError("secret-internal-hf-error-details")
+
+        monkeypatch.setattr(embeddings_module, "HuggingFaceEmbeddings", _broken_hf)
+        app_fail = _build_app()
+        with TestClient(app_fail) as client:
+            res_fail = client.get("/api/health/ready")
+            assert res_fail.status_code == 503
+            body_fail = res_fail.json()
+            assert body_fail["status"] == "not_ready"
+            assert body_fail["checks"]["embeddings"]["status"] == "unavailable"
+            assert "secret-internal-hf-error-details" not in res_fail.text
+    finally:
+        embeddings_module.clear_embeddings_cache()
+        engine.dispose()

@@ -9,6 +9,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 os.environ.setdefault("MYSQL_URL", "sqlite:///:memory:")
+os.environ.setdefault("PRELOAD_EMBEDDINGS", "false")
 
 
 @pytest.fixture(autouse=True)

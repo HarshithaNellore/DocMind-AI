@@ -50,6 +50,9 @@ class APISettings(BaseSettings):
     gemini_timeout_seconds: int = 45
     gemini_max_retries: int = 2
 
+    # Embedding lifecycle
+    preload_embeddings: bool = True
+
     # In-process sliding-window rate limits (per minute)
     rate_limit_enabled: bool = True
     rate_limit_auth_per_minute: int = 20

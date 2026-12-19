@@ -135,9 +135,9 @@ With FastAPI running on port `8000`:
     "timestamp": "..."
   }
   ```
-- **Readiness (verifies MySQL connectivity):** `GET http://localhost:8000/api/health/ready`
-  - Returns `200 OK` with `"status": "ready"` when MySQL is reachable.
-  - Returns `503 Service Unavailable` with `"status": "not_ready"` when MySQL is unreachable.
+- **Readiness (verifies MySQL, ChromaDB, and embedding model):** `GET http://localhost:8000/api/health/ready`
+  - Returns `200 OK` with `"status": "ready"` when MySQL, ChromaDB, and the preloaded `all-MiniLM-L6-v2` embedding singleton are healthy.
+  - Returns `503 Service Unavailable` with `"status": "not_ready"` when any required dependency is unavailable.
 
 ### Option B: Legacy Streamlit Application (Preserved)
 ```bash
@@ -146,27 +146,91 @@ streamlit run app.py
 The Streamlit application will be available at `http://localhost:8501`.
 
 ### Option C: Docker Compose (Production-Oriented Stack)
-Configure `.env` (including `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `GOOGLE_API_KEY`, `JWT_SECRET_KEY`, and `CORS_ORIGINS=http://localhost:8080`), then run:
 
+#### Prerequisites
+- Docker Engine `24+` and Docker Compose v2 (`docker compose version`)
+- A valid Google Gemini API key (`GOOGLE_API_KEY`)
+
+#### Environment Setup
+Copy `.env.example` to `.env` and populate secrets cleanly (never bake secrets into Docker images or commit `.env`):
+- `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`
+- `GOOGLE_API_KEY`
+- `JWT_SECRET_KEY` (32+ random characters in `APP_ENV=production`)
+- `CORS_ORIGINS=http://localhost:8080`
+- `PRELOAD_EMBEDDINGS=true` (eagerly loads `all-MiniLM-L6-v2` on startup)
+
+#### Startup & Shutdown Commands
 ```bash
-# Build and start MySQL, FastAPI backend, and Nginx + React frontend
+# Validate Compose syntax
+docker compose config -q
+
+# Build images and start MySQL, FastAPI backend (runs migrations automatically), and Nginx frontend
 docker compose up --build -d
 
-# Check container status and health
+# Check container status, logs, and health
 docker compose ps
+docker compose logs -f backend
 
-# Stop stack while preserving persistent MySQL and ChromaDB volumes
+# Stop containers while PRESERVING MySQL and document/vector volumes
 docker compose down
 ```
+> **Warning:** Never run `docker compose down -v` against production or real user data — `-v` permanently deletes `mysql_data` and `docmind_data` volumes.
 
-- React Frontend (Nginx): `http://localhost:8080`
-- MySQL is isolated on the internal `docmind_internal` network without exposing port `3306` publicly.
-- Named volumes `mysql_data` and `docmind_data` (`/app/data/uploads` and `/app/data/chroma_db`) persist data across restarts.
+- React Frontend (unprivileged Nginx on container port `8080`): `http://localhost:8080`
+- Nginx Liveness Probe: `http://localhost:8080/nginx-health`
+- API Liveness via Nginx Proxy: `http://localhost:8080/api/health`
+- API Readiness via Nginx Proxy: `http://localhost:8080/api/health/ready`
+- MySQL runs isolated on `docmind_internal` without publishing port `3306` on the host.
 
-## 🔍 Observability, Migration & Retrieval Strategy
+#### Persistent Volumes
+- `mysql_data` (`/var/lib/mysql`): Users, document metadata, chat sessions, chat messages, and source citations.
+- `docmind_data` (`/app/data`): Uploaded files (`/app/data/uploads`), ChromaDB vector collections (`/app/data/chroma_db`), and HuggingFace cache (`/app/data/hf_cache`).
+
+## 🔍 Database Migrations, Observability & Retrieval Strategy
+
+### Safe Schema & Vector Migrations (Alembic + Backfill)
+`auth/migrate.py` (`python -m auth.migrate`) upgrades fresh databases, legacy pre-Phase-8 databases (`users`/`documents`/`chat_sessions`/`chat_messages` created via `create_all()`), and Phase 8 databases safely and idempotently without dropping existing tables or rows:
+
+```bash
+# Local environment
+python -m auth.migrate --backfill-vectors
+
+# Running Docker Compose stack
+docker compose exec -T backend python -m auth.migrate --backfill-vectors
+```
+
+To create or inspect Alembic revisions directly:
+```bash
+alembic current
+alembic history
+alembic upgrade head
+```
+
+### Backup & Rollback Procedure
+1. **Back up MySQL before upgrading:**
+   ```bash
+   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root --single-transaction "$MYSQL_DATABASE"' > backup_$(date +%Y%m%d_%H%M%S).sql
+   ```
+2. **Back up persistent uploads and ChromaDB volumes:**
+   ```bash
+   docker run --rm -v docmind_data:/data -v "${PWD}":/backup alpine tar czf /backup/docmind_data_$(date +%Y%m%d_%H%M%S).tar.gz -C /data .
+   ```
+3. **Rollback schema / data if needed:**
+   ```bash
+   # Downgrade Alembic revision if only schema rollback is needed
+   docker compose exec -T backend alembic downgrade 0001_initial_schema
+
+   # Or restore MySQL dump from step 1
+   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' < backup_YYYYMMDD_HHMMSS.sql
+   ```
+
+### Troubleshooting
+- **`backend` stays `starting` or `unhealthy`:** Check `docker compose logs backend` — cold downloading `all-MiniLM-L6-v2` into `HF_HOME` can take 30–60s on first start (`start_period: 60s`). Verify outbound access to HuggingFace Hub or warm the `docmind_data` volume.
+- **`/api/health/ready` returns `503`:** Inspect which check is `"unavailable"` (`database`, `vector_store`, or `embeddings`) without guessing; verify `MYSQL_PASSWORD` matches the initialized volume and `DOCMIND_DATA_DIR=/app/data` is writable by UID `10001`.
+- **Upload returns `413 Payload Too Large`:** Nginx sets `client_max_body_size 55m` matching `MAX_FILE_SIZE_MB=50`; ensure both match if increasing limits.
 
 - **Request Tracing:** Every HTTP response includes an `X-Request-ID` header (echoed if provided cleanly, or generated as a UUID4 hex). Logs include `request_id` and `user_id` (`LOG_FORMAT=text` or `json`, `LOG_LEVEL=INFO`).
-- **Legacy Vector Migration:** Pre-Phase-8 ChromaDB vectors lacking `document_id` metadata can be backfilled non-destructively in place via `rag.migration.backfill_document_ids(db)`.
+- **Legacy Vector Migration:** Pre-Phase-8 ChromaDB vectors lacking `document_id` metadata can be backfilled non-destructively in place via `python -m auth.migrate --backfill-vectors` (calling `rag.migration.backfill_document_ids(db)`).
 - **Retrieval Feature Flag:** Production defaults to `RETRIEVAL_STRATEGY=semantic` (`k=5`). Experimental `RETRIEVAL_STRATEGY=hybrid_bm25_rrf` remains gated behind configuration until validated on a larger, multi-domain benchmark showing statistically significant MRR/nDCG improvements without latency or unanswerable regressions.
 
 ## 🧪 Running Tests & Checks

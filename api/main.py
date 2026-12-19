@@ -3,11 +3,13 @@ import re
 import time
 import uuid
 from fastapi import FastAPI, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from api.core.config import APISettings, get_api_settings
 from api.routers import auth, chat, documents, health
 from auth.database import engine
+from rag.embeddings import preload_embeddings
 from utils.logger import clear_log_context, configure_logging, get_logger, set_log_context
 
 logger = get_logger(__name__)
@@ -19,6 +21,14 @@ async def lifespan(application: FastAPI):
     settings: APISettings = application.state.settings
     settings.validate_production_configuration()
     logger.info("Starting %s (%s)", settings.app_name, settings.app_env)
+    if settings.preload_embeddings:
+        try:
+            await run_in_threadpool(preload_embeddings)
+        except Exception:
+            logger.error(
+                "Embedding preload failed during startup; readiness will report unavailable.",
+                exc_info=True,
+            )
     yield
     logger.info("Shutting down %s; disposing SQLAlchemy connection pool", settings.app_name)
     try:

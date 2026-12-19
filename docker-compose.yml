@@ -12,7 +12,7 @@ services:
     networks:
       - docmind_internal
     healthcheck:
-      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h 127.0.0.1 -u root --silent"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -34,6 +34,7 @@ services:
       GEMINI_MODEL_NAME: ${GEMINI_MODEL_NAME:-gemini-3.6-flash}
       GEMINI_TIMEOUT_SECONDS: ${GEMINI_TIMEOUT_SECONDS:-45}
       GEMINI_MAX_RETRIES: ${GEMINI_MAX_RETRIES:-2}
+      PRELOAD_EMBEDDINGS: ${PRELOAD_EMBEDDINGS:-true}
       RETRIEVAL_STRATEGY: ${RETRIEVAL_STRATEGY:-semantic}
       MYSQL_URL: mysql+pymysql://${MYSQL_USER:-docmind_app}:${MYSQL_PASSWORD}@mysql:3306/${MYSQL_DATABASE:-docmind_db}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set a strong 32+ char JWT_SECRET_KEY in .env}
@@ -42,12 +43,13 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
       MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-50}
       DOCMIND_DATA_DIR: /app/data
+      HF_HOME: /app/data/hf_cache
       RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
       RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-20}
       RATE_LIMIT_UPLOAD_PER_MINUTE: ${RATE_LIMIT_UPLOAD_PER_MINUTE:-20}
       RATE_LIMIT_CHAT_PER_MINUTE: ${RATE_LIMIT_CHAT_PER_MINUTE:-30}
     command: >
-      sh -c "python -c 'from auth.database import init_db; init_db()' &&
+      sh -c "python -m auth.migrate --backfill-vectors &&
       uvicorn api.main:app --host 0.0.0.0 --port 8000"
     volumes:
       - docmind_data:/app/data
@@ -57,8 +59,8 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health/ready', timeout=5)"]
       interval: 20s
       timeout: 5s
-      retries: 5
-      start_period: 30s
+      retries: 6
+      start_period: 60s
 
   frontend:
     build:
@@ -69,11 +71,11 @@ services:
       backend:
         condition: service_healthy
     ports:
-      - "${FRONTEND_PORT:-8080}:80"
+      - "${FRONTEND_PORT:-8080}:8080"
     networks:
       - docmind_internal
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
       interval: 30s
       timeout: 5s
       retries: 3

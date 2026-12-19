@@ -1,0 +1,164 @@
+name: Docker Deployment & Migration Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  docker-compose-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create CI .env configuration
+        run: |
+          cat <<'EOF' > .env
+          APP_ENV=production
+          LOG_LEVEL=INFO
+          LOG_FORMAT=json
+          GOOGLE_API_KEY=ci-placeholder-gemini-key-not-live
+          GEMINI_MODEL_NAME=gemini-3.6-flash
+          GEMINI_TIMEOUT_SECONDS=45
+          GEMINI_MAX_RETRIES=2
+          PRELOAD_EMBEDDINGS=true
+          RETRIEVAL_STRATEGY=semantic
+          MYSQL_DATABASE=docmind_db
+          MYSQL_USER=docmind_app
+          MYSQL_PASSWORD=ci_app_password_123
+          MYSQL_ROOT_PASSWORD=ci_root_password_123
+          MYSQL_URL=mysql+pymysql://docmind_app:ci_app_password_123@mysql:3306/docmind_db
+          JWT_SECRET_KEY=ci-only-32-plus-character-jwt-secret-key-verification
+          JWT_ALGORITHM=HS256
+          ACCESS_TOKEN_EXPIRE_MINUTES=60
+          CORS_ORIGINS=http://localhost:8080
+          FRONTEND_PORT=8080
+          MAX_FILE_SIZE_MB=50
+          DOCMIND_DATA_DIR=/app/data
+          RATE_LIMIT_ENABLED=true
+          RATE_LIMIT_AUTH_PER_MINUTE=30
+          RATE_LIMIT_UPLOAD_PER_MINUTE=30
+          RATE_LIMIT_CHAT_PER_MINUTE=30
+          EOF
+
+      - name: Validate Docker Compose config
+        run: docker compose config -q
+
+      - name: Build and start Docker Compose stack
+        run: docker compose up --build -d
+
+      - name: Wait for backend and frontend healthchecks
+        run: |
+          for i in $(seq 1 40); do
+            if curl -fsS http://localhost:8080/nginx-health >/dev/null && curl -fsS http://localhost:8080/api/health/ready >/dev/null; then
+              echo "Stack is healthy"
+              curl -fsS http://localhost:8080/api/health/ready
+              exit 0
+            fi
+            sleep 5
+          done
+          docker compose logs --tail=100
+          exit 1
+
+      - name: Verify frontend SPA, auth, upload, persistence across restart, and deletion
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import urllib.request
+
+          base = "http://localhost:8080"
+
+          def request(method, path, body=None, headers=None):
+              req = urllib.request.Request(f"{base}{path}", data=body, method=method, headers=headers or {})
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  return resp.status, resp.read()
+
+          status, html = request("GET", "/")
+          assert status == 200 and b"DocMind" in html
+
+          reg_payload = json.dumps({
+              "name": "ci_docker_user",
+              "email": "ci_docker_user@example.com",
+              "password": "DockerCI!Password123",
+          }).encode()
+          status, reg_raw = request("POST", "/api/auth/register", reg_payload, {"Content-Type": "application/json"})
+          assert status == 201
+          token = json.loads(reg_raw)["access_token"]
+          auth_headers = {"Authorization": f"Bearer {token}"}
+
+          boundary = "----DocMindCICheckBoundary"
+          multipart_body = (
+              f"--{boundary}\r\n"
+              'Content-Disposition: form-data; name="file"; filename="ci_notes.txt"\r\n'
+              "Content-Type: text/plain\r\n\r\n"
+              "DocMind AI persisted container test content.\r\n"
+              f"--{boundary}--\r\n"
+          ).encode()
+          status, up_raw = request(
+              "POST",
+              "/api/documents/upload",
+              multipart_body,
+              {**auth_headers, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+          )
+          assert status == 201
+          doc_id = json.loads(up_raw)["document"]["id"]
+
+          # Restart mysql and backend WITHOUT -v to verify persistence across restarts
+          subprocess.run(["docker", "compose", "restart", "mysql", "backend"], check=True)
+          PY
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/api/health/ready >/dev/null; then
+              break
+            fi
+            sleep 5
+          done
+
+          python3 - <<'PY'
+          import json
+          import urllib.request
+
+          base = "http://localhost:8080"
+          login_payload = json.dumps({
+              "email": "ci_docker_user@example.com",
+              "password": "DockerCI!Password123",
+          }).encode()
+          req = urllib.request.Request(
+              f"{base}/api/auth/login",
+              data=login_payload,
+              method="POST",
+              headers={"Content-Type": "application/json"},
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              assert resp.status == 200
+              token = json.loads(resp.read())["access_token"]
+
+          list_req = urllib.request.Request(
+              f"{base}/api/documents",
+              headers={"Authorization": f"Bearer {token}"},
+          )
+          with urllib.request.urlopen(list_req, timeout=15) as resp:
+              docs = json.loads(resp.read())["documents"]
+              assert len(docs) == 1
+              doc_id = docs[0]["id"]
+
+          del_req = urllib.request.Request(
+              f"{base}/api/documents/{doc_id}",
+              method="DELETE",
+              headers={"Authorization": f"Bearer {token}"},
+          )
+          with urllib.request.urlopen(del_req, timeout=15) as resp:
+              assert resp.status == 200
+          print("PERSISTENCE_AND_LIFECYCLE_VERIFIED")
+          PY
+
+      - name: Verify idempotent Alembic re-run
+        run: docker compose exec -T backend python -m auth.migrate --backfill-vectors
+
+      - name: Tear down ephemeral CI stack
+        if: always()
+        run: docker compose down -v
