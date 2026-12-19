@@ -7,15 +7,62 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   docker-compose-verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Create CI .env configuration
+      - name: Validate workflow dynamic and embedded Python syntax
         run: |
+          python3 - <<'PY'
+          import ast
+          import re
+          import textwrap
+
+          with open(".github/workflows/docker-verify.yml", "r", encoding="utf-8") as fh:
+              raw = fh.read()
+
+          blocks = re.findall(r"python3? - <<'PY'\n(.*?)\n[ \t]*PY", raw, re.S)
+          assert len(blocks) == 6
+          sample_ctx = {
+              "textwrap": textwrap,
+              "users": {"a": {"id": 101}, "b": {"id": 102}},
+              "doc_a_id": 11,
+              "doc_b_id": 12,
+              "snap_a": {"file_path": "/app/data/uploads/101_sample.txt", "chunk_ids": ["doc_11_chunk_0"]},
+              "state": {"users": {"a": {"id": 101}, "b": {"id": 102}}},
+          }
+          target_vars = {"inspect_code", "verify_persisted", "verify_deleted_a_b_intact", "snapshot_code"}
+          compiled = {}
+
+          for idx, block in enumerate(blocks):
+              tree = ast.parse(textwrap.dedent(block), filename=f"<workflow_block_{idx}>")
+              for node in ast.walk(tree):
+                  if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                      var_name = node.targets[0].id
+                      if var_name in target_vars:
+                          expr = ast.Expression(body=node.value)
+                          ast.fix_missing_locations(expr)
+                          src = eval(compile(expr, f"<expr_{var_name}>", "eval"), dict(sample_ctx))
+                          compile(src, f"<dynamic_{var_name}>", "exec")
+                          compiled[var_name] = True
+
+          assert set(compiled.keys()) == target_vars
+          print("WORKFLOW_PREFLIGHT_PYTHON_COMPILE_OK", sorted(compiled.keys()))
+          PY
+
+      - name: Create isolated CI .env configuration
+        run: |
+          echo "::add-mask::ci-placeholder-gemini-key-not-live"
+          echo "::add-mask::ci_app_password_123"
+          echo "::add-mask::ci_root_password_123"
+          echo "::add-mask::ci-only-32-plus-character-jwt-secret-key-verification"
           cat <<'EOF' > .env
           APP_ENV=production
           LOG_LEVEL=INFO
@@ -39,126 +86,460 @@ jobs:
           MAX_FILE_SIZE_MB=50
           DOCMIND_DATA_DIR=/app/data
           RATE_LIMIT_ENABLED=true
-          RATE_LIMIT_AUTH_PER_MINUTE=30
-          RATE_LIMIT_UPLOAD_PER_MINUTE=30
-          RATE_LIMIT_CHAT_PER_MINUTE=30
+          RATE_LIMIT_AUTH_PER_MINUTE=60
+          RATE_LIMIT_UPLOAD_PER_MINUTE=60
+          RATE_LIMIT_CHAT_PER_MINUTE=60
           EOF
+
+      - name: Install strict readiness helper
+        run: |
+          cat <<'EOF' > /tmp/wait_ready.sh
+          #!/usr/bin/env bash
+          set -euo pipefail
+          timeout_seconds="${1:-180}"
+          interval=5
+          deadline=$((SECONDS + timeout_seconds))
+
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            nginx_code=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost:8080/nginx-health || echo "000")
+            ready_code=$(curl -sS -o /tmp/ready_body.json -w "%{http_code}" http://localhost:8080/api/health/ready || echo "000")
+            if [ "$nginx_code" = "200" ] && [ "$ready_code" = "200" ]; then
+              if python3 - <<'PY'
+          import json
+          with open("/tmp/ready_body.json", "r", encoding="utf-8") as fh:
+              data = json.load(fh)
+          assert data.get("status") == "ready", data
+          checks = data.get("checks", {})
+          for key in ("database", "vector_store", "embeddings"):
+              assert checks.get(key, {}).get("status") == "ok", data
+          PY
+              then
+                echo "Stack is healthy and ready:"
+                cat /tmp/ready_body.json
+                exit 0
+              fi
+            fi
+            sleep "$interval"
+          done
+
+          echo "ERROR: Stack did not become ready within ${timeout_seconds}s"
+          echo "--- docker compose ps -a ---"
+          docker compose ps -a || true
+          for svc in backend mysql frontend; do
+            echo "--- docker compose logs ($svc) ---"
+            docker compose logs --no-color --tail=150 "$svc" || true
+          done
+          exit 1
+          EOF
+          chmod +x /tmp/wait_ready.sh
 
       - name: Validate Docker Compose config
         run: docker compose config -q
 
       - name: Build and start Docker Compose stack
+        timeout-minutes: 10
         run: docker compose up --build -d
 
-      - name: Wait for backend and frontend healthchecks
-        run: |
-          for i in $(seq 1 40); do
-            if curl -fsS http://localhost:8080/nginx-health >/dev/null && curl -fsS http://localhost:8080/api/health/ready >/dev/null; then
-              echo "Stack is healthy"
-              curl -fsS http://localhost:8080/api/health/ready
-              exit 0
-            fi
-            sleep 5
-          done
-          docker compose logs --tail=100
-          exit 1
+      - name: Wait for initial container health and API readiness
+        timeout-minutes: 5
+        run: /tmp/wait_ready.sh 240
 
-      - name: Verify frontend SPA, auth, upload, persistence across restart, and deletion
+      - name: Verify multi-user isolation, upload, and record pre-restart state
+        timeout-minutes: 5
         run: |
           python3 - <<'PY'
           import json
           import subprocess
+          import textwrap
+          import urllib.error
           import urllib.request
 
           base = "http://localhost:8080"
 
           def request(method, path, body=None, headers=None):
               req = urllib.request.Request(f"{base}{path}", data=body, method=method, headers=headers or {})
-              with urllib.request.urlopen(req, timeout=30) as resp:
-                  return resp.status, resp.read()
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read()
 
+          def build_multipart(filename, content_text):
+              boundary = "----DocMindCICheckBoundary"
+              body = (
+                  f"--{boundary}\r\n"
+                  f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                  "Content-Type: text/plain\r\n\r\n"
+                  f"{content_text}\r\n"
+                  f"--{boundary}--\r\n"
+              ).encode("utf-8")
+              return body, f"multipart/form-data; boundary={boundary}"
+
+          # 1. Verify SPA served through Nginx
           status, html = request("GET", "/")
-          assert status == 200 and b"DocMind" in html
+          assert status == 200 and b"DocMind" in html, f"Unexpected SPA response status={status}"
 
-          reg_payload = json.dumps({
-              "name": "ci_docker_user",
-              "email": "ci_docker_user@example.com",
-              "password": "DockerCI!Password123",
-          }).encode()
-          status, reg_raw = request("POST", "/api/auth/register", reg_payload, {"Content-Type": "application/json"})
-          assert status == 201
-          token = json.loads(reg_raw)["access_token"]
-          auth_headers = {"Authorization": f"Bearer {token}"}
+          # 2. Register two independent CI users
+          users = {}
+          for label, name, email, pw in (
+              ("a", "ci_user_a", "ci_user_a@example.com", "DockerCI!UserA123"),
+              ("b", "ci_user_b", "ci_user_b@example.com", "DockerCI!UserB123"),
+          ):
+              payload = json.dumps({"name": name, "email": email, "password": pw}).encode("utf-8")
+              st, raw = request("POST", "/api/auth/register", payload, {"Content-Type": "application/json"})
+              assert st == 201, f"Register {label} failed: {st} {raw}"
+              parsed = json.loads(raw)
+              users[label] = {
+                  "id": parsed["user"]["id"],
+                  "email": email,
+                  "password": pw,
+                  "token": parsed["access_token"],
+              }
 
-          boundary = "----DocMindCICheckBoundary"
-          multipart_body = (
-              f"--{boundary}\r\n"
-              'Content-Disposition: form-data; name="file"; filename="ci_notes.txt"\r\n'
-              "Content-Type: text/plain\r\n\r\n"
-              "DocMind AI persisted container test content.\r\n"
-              f"--{boundary}--\r\n"
-          ).encode()
-          status, up_raw = request(
+          # 3. Upload same-named documents for User A and User B with distinct evidence
+          docs = {}
+          for label, token_secret in (("a", "ORION-ALPHA-85"), ("b", "NEBULA-BETA-99")):
+              body, ctype = build_multipart(
+                  "shared_notes.txt",
+                  f"DocMind CI document for user {label}. Secret evidence token: {token_secret}.",
+              )
+              st, raw = request(
+                  "POST",
+                  "/api/documents/upload",
+                  body,
+                  {"Authorization": f"Bearer {users[label]['token']}", "Content-Type": ctype},
+              )
+              assert st == 201, f"Upload {label} failed: {st} {raw}"
+              docs[label] = json.loads(raw)["document"]
+
+          doc_a_id = docs["a"]["id"]
+          doc_b_id = docs["b"]["id"]
+          assert doc_a_id != doc_b_id
+
+          # 4. Verify multi-user API isolation (A cannot list, read, chat, or delete B's document)
+          h_a = {"Authorization": f"Bearer {users['a']['token']}"}
+          st, raw_list_a = request("GET", "/api/documents", headers=h_a)
+          assert st == 200
+          items_a = json.loads(raw_list_a)["items"]
+          assert [d["id"] for d in items_a] == [doc_a_id], items_a
+
+          st, _ = request("GET", f"/api/documents/{doc_b_id}", headers=h_a)
+          assert st == 404, f"Expected 404 for cross-user document get, got {st}"
+
+          st, _ = request("GET", f"/api/chat/{doc_b_id}/history", headers=h_a)
+          assert st == 404, f"Expected 404 for cross-user chat history, got {st}"
+
+          st, _ = request(
               "POST",
-              "/api/documents/upload",
-              multipart_body,
-              {**auth_headers, "Content-Type": f"multipart/form-data; boundary={boundary}"},
+              f"/api/chat/{doc_b_id}/messages",
+              json.dumps({"message": "Inspect B"}).encode("utf-8"),
+              {**h_a, "Content-Type": "application/json"},
           )
-          assert status == 201
-          doc_id = json.loads(up_raw)["document"]["id"]
+          assert st == 404, f"Expected 404 for cross-user chat post, got {st}"
 
-          # Restart mysql and backend WITHOUT -v to verify persistence across restarts
-          subprocess.run(["docker", "compose", "restart", "mysql", "backend"], check=True)
+          st, _ = request("DELETE", f"/api/documents/{doc_b_id}", headers=h_a)
+          assert st == 404, f"Expected 404 for cross-user document delete, got {st}"
+
+          # 5. Inspect MySQL row, uploaded file, ChromaDB chunks, and scoped retrieval inside backend container
+          inspect_code = textwrap.dedent(f"""
+              import json
+              import os
+              from auth.database import SessionLocal
+              from auth.models import Document
+              from config.settings import UPLOAD_DIR
+              from rag.retriever import get_retriever
+              from rag.vector_store import chroma_client, get_user_collection_name
+
+              pairs = [
+                  ({int(users['a']['id'])}, {int(doc_a_id)}, 'ORION-ALPHA-85', 'NEBULA-BETA-99'),
+                  ({int(users['b']['id'])}, {int(doc_b_id)}, 'NEBULA-BETA-99', 'ORION-ALPHA-85'),
+              ]
+              db = SessionLocal()
+              out = {{}}
+              try:
+                  for uid, did, expected_tok, forbidden_tok in pairs:
+                      row = db.query(Document).filter(
+                          Document.id == did,
+                          Document.user_id == uid,
+                      ).first()
+                      assert row is not None, f"Missing Document row id={{did}} user={{uid}}"
+                      fpath = os.path.join(UPLOAD_DIR, os.path.basename(row.filename))
+                      assert os.path.isfile(fpath), fpath
+                      col = chroma_client.get_collection(get_user_collection_name(uid))
+                      res = col.get(where={{"document_id": did}})
+                      assert len(res["ids"]) >= 1
+                      docs = get_retriever(uid, row.filename, document_id=did).invoke("Secret evidence token")
+                      joined = " ".join(d.page_content for d in docs)
+                      assert expected_tok in joined and forbidden_tok not in joined, joined
+                      out[str(did)] = {{
+                          "user_id": uid,
+                          "filename": row.filename,
+                          "original_name": row.original_name,
+                          "file_size": row.file_size,
+                          "file_path": fpath,
+                          "chunk_ids": sorted(res["ids"]),
+                      }}
+              finally:
+                  db.close()
+              print(json.dumps(out))
+          """)
+          compile(inspect_code, "<inspect_code>", "exec")
+          raw_inspect = subprocess.check_output(
+              ["docker", "compose", "exec", "-T", "backend", "python", "-c", inspect_code],
+              text=True,
+          ).strip().splitlines()[-1]
+          backend_snapshot = json.loads(raw_inspect)
+
+          state = {
+              "users": {k: {"id": v["id"], "email": v["email"], "password": v["password"]} for k, v in users.items()},
+              "docs": docs,
+              "backend_snapshot": backend_snapshot,
+          }
+          with open("/tmp/ci_state.json", "w", encoding="utf-8") as fh:
+              json.dump(state, fh)
+          print("PRE_RESTART_VERIFIED", json.dumps({"doc_a_id": doc_a_id, "doc_b_id": doc_b_id}))
           PY
 
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:8080/api/health/ready >/dev/null; then
-              break
-            fi
-            sleep 5
-          done
+      - name: Restart MySQL and backend WITHOUT removing volumes
+        timeout-minutes: 3
+        run: docker compose restart mysql backend
 
+      - name: Wait for post-restart container health and API readiness
+        timeout-minutes: 5
+        run: /tmp/wait_ready.sh 180
+
+      - name: Verify persistence across restart and document deletion
+        timeout-minutes: 5
+        run: |
           python3 - <<'PY'
           import json
+          import subprocess
+          import textwrap
+          import urllib.error
           import urllib.request
 
           base = "http://localhost:8080"
-          login_payload = json.dumps({
-              "email": "ci_docker_user@example.com",
-              "password": "DockerCI!Password123",
-          }).encode()
-          req = urllib.request.Request(
-              f"{base}/api/auth/login",
-              data=login_payload,
-              method="POST",
-              headers={"Content-Type": "application/json"},
-          )
-          with urllib.request.urlopen(req, timeout=15) as resp:
-              assert resp.status == 200
-              token = json.loads(resp.read())["access_token"]
+          with open("/tmp/ci_state.json", "r", encoding="utf-8") as fh:
+              state = json.load(fh)
 
-          list_req = urllib.request.Request(
-              f"{base}/api/documents",
-              headers={"Authorization": f"Bearer {token}"},
-          )
-          with urllib.request.urlopen(list_req, timeout=15) as resp:
-              docs = json.loads(resp.read())["documents"]
-              assert len(docs) == 1
-              doc_id = docs[0]["id"]
+          def request(method, path, body=None, headers=None):
+              req = urllib.request.Request(f"{base}{path}", data=body, method=method, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as exc:
+                  return exc.code, exc.read()
 
-          del_req = urllib.request.Request(
-              f"{base}/api/documents/{doc_id}",
-              method="DELETE",
-              headers={"Authorization": f"Bearer {token}"},
-          )
-          with urllib.request.urlopen(del_req, timeout=15) as resp:
-              assert resp.status == 200
-          print("PERSISTENCE_AND_LIFECYCLE_VERIFIED")
+          def login(user_info):
+              st, raw = request(
+                  "POST",
+                  "/api/auth/login",
+                  json.dumps({"email": user_info["email"], "password": user_info["password"]}).encode("utf-8"),
+                  {"Content-Type": "application/json"},
+              )
+              assert st == 200, f"Post-restart login failed: {st} {raw}"
+              return json.loads(raw)["access_token"]
+
+          tok_a = login(state["users"]["a"])
+          tok_b = login(state["users"]["b"])
+          h_a = {"Authorization": f"Bearer {tok_a}"}
+          h_b = {"Authorization": f"Bearer {tok_b}"}
+
+          doc_a_id = state["docs"]["a"]["id"]
+          doc_b_id = state["docs"]["b"]["id"]
+
+          # 1. Verify API metadata persisted across restart
+          st, raw_list_a = request("GET", "/api/documents", headers=h_a)
+          assert st == 200
+          items_a = json.loads(raw_list_a)["items"]
+          assert len(items_a) == 1 and items_a[0]["id"] == doc_a_id
+          assert items_a[0]["original_name"] == state["docs"]["a"]["original_name"]
+
+          st, raw_doc_a = request("GET", f"/api/documents/{doc_a_id}", headers=h_a)
+          assert st == 200 and json.loads(raw_doc_a)["file_size"] == state["docs"]["a"]["file_size"]
+
+          # 2. Verify MySQL record, file readability, ChromaDB chunks, and retriever evidence persisted
+          snap_a = state["backend_snapshot"][str(doc_a_id)]
+          verify_persisted = textwrap.dedent(f"""
+              import os
+              from auth.database import SessionLocal
+              from auth.models import Document
+              from rag.retriever import get_retriever
+              from rag.vector_store import chroma_client, get_user_collection_name
+
+              file_path = {snap_a['file_path']!r}
+              expected_chunk_ids = {snap_a['chunk_ids']!r}
+              user_a_id = {int(state['users']['a']['id'])}
+              doc_a_id = {int(doc_a_id)}
+
+              db = SessionLocal()
+              try:
+                  row = db.query(Document).filter(Document.id == doc_a_id).first()
+                  assert row is not None and row.original_name == "shared_notes.txt"
+                  assert os.path.isfile(file_path), file_path
+                  with open(file_path, "r", encoding="utf-8") as fh:
+                      txt = fh.read()
+                  assert "ORION-ALPHA-85" in txt
+                  col = chroma_client.get_collection(get_user_collection_name(user_a_id))
+                  res = col.get(where={{"document_id": doc_a_id}})
+                  assert sorted(res["ids"]) == expected_chunk_ids
+                  docs = get_retriever(user_a_id, row.filename, document_id=doc_a_id).invoke("Secret evidence token")
+                  assert any("ORION-ALPHA-85" in d.page_content for d in docs)
+              finally:
+                  db.close()
+              print("POST_RESTART_BACKEND_OK")
+          """)
+          compile(verify_persisted, "<verify_persisted>", "exec")
+          subprocess.check_call(["docker", "compose", "exec", "-T", "backend", "python", "-c", verify_persisted])
+
+          # 3. Delete User A's document cleanly and confirm User B's same-named document remains intact
+          st, _ = request("DELETE", f"/api/documents/{doc_a_id}", headers=h_a)
+          assert st == 200, f"Post-restart delete failed: {st}"
+
+          st, _ = request("GET", f"/api/documents/{doc_a_id}", headers=h_a)
+          assert st == 404
+
+          st, raw_doc_b = request("GET", f"/api/documents/{doc_b_id}", headers=h_b)
+          assert st == 200, f"User B same-named doc should remain intact, got {st}"
+
+          verify_deleted_a_b_intact = textwrap.dedent(f"""
+              import os
+              from auth.database import SessionLocal
+              from auth.models import Document
+              from rag.vector_store import chroma_client, get_user_collection_name
+
+              deleted_file_path = {snap_a['file_path']!r}
+              user_a_id = {int(state['users']['a']['id'])}
+              user_b_id = {int(state['users']['b']['id'])}
+              doc_a_id = {int(doc_a_id)}
+              doc_b_id = {int(doc_b_id)}
+
+              assert not os.path.exists(deleted_file_path)
+              db = SessionLocal()
+              try:
+                  assert db.query(Document).filter(Document.id == doc_a_id).first() is None
+                  assert db.query(Document).filter(Document.id == doc_b_id).first() is not None
+              finally:
+                  db.close()
+
+              col_a = chroma_client.get_collection(get_user_collection_name(user_a_id))
+              assert len(col_a.get(where={{"document_id": doc_a_id}})["ids"]) == 0
+              col_b = chroma_client.get_collection(get_user_collection_name(user_b_id))
+              assert len(col_b.get(where={{"document_id": doc_b_id}})["ids"]) >= 1
+              print("POST_DELETE_CONSISTENCY_OK")
+          """)
+          compile(verify_deleted_a_b_intact, "<verify_deleted_a_b_intact>", "exec")
+          subprocess.check_call(["docker", "compose", "exec", "-T", "backend", "python", "-c", verify_deleted_a_b_intact])
+          print("PERSISTENCE_AND_DELETION_VERIFIED")
           PY
 
-      - name: Verify idempotent Alembic re-run
-        run: docker compose exec -T backend python -m auth.migrate --backfill-vectors
+      - name: Verify repeated Alembic migration and backfill idempotency
+        timeout-minutes: 5
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import textwrap
+
+          def snapshot_db_and_vectors():
+              snapshot_code = textwrap.dedent("""
+                  import json
+                  from sqlalchemy import inspect
+                  from auth.database import SessionLocal, engine
+                  from auth.models import Document, User
+                  from rag.vector_store import chroma_client, get_user_collection_name
+
+                  tables = sorted(inspect(engine).get_table_names())
+                  db = SessionLocal()
+                  try:
+                      users = db.query(User).count()
+                      docs = [
+                          {
+                              "id": d.id,
+                              "filename": d.filename,
+                              "original_name": d.original_name,
+                              "user_id": d.user_id,
+                          }
+                          for d in db.query(Document).order_by(Document.id).all()
+                      ]
+                      vecs = {}
+                      for d in docs:
+                          col = chroma_client.get_collection(get_user_collection_name(d["user_id"]))
+                          vecs[str(d["id"])] = sorted(col.get(where={"document_id": d["id"]})["ids"])
+                  finally:
+                      db.close()
+                  print(json.dumps({"tables": tables, "users": users, "docs": docs, "vecs": vecs}))
+              """)
+              compile(snapshot_code, "<snapshot_code>", "exec")
+              out = subprocess.check_output(
+                  ["docker", "compose", "exec", "-T", "backend", "python", "-c", snapshot_code],
+                  text=True,
+              ).strip().splitlines()[-1]
+              return json.loads(out)
+
+          before = snapshot_db_and_vectors()
+          assert set(["users", "documents", "chat_sessions", "chat_messages", "chat_citations", "alembic_version"]).issubset(before["tables"]), before["tables"]
+          assert len(before["docs"]) >= 1
+
+          subprocess.check_call(["docker", "compose", "exec", "-T", "backend", "python", "-m", "auth.migrate", "--backfill-vectors"])
+          after_run1 = snapshot_db_and_vectors()
+          assert after_run1 == before, f"First idempotent re-run altered state: {before} != {after_run1}"
+
+          subprocess.check_call(["docker", "compose", "exec", "-T", "backend", "python", "-m", "auth.migrate", "--backfill-vectors"])
+          after_run2 = snapshot_db_and_vectors()
+          assert after_run2 == before, f"Second idempotent re-run altered state: {before} != {after_run2}"
+          print("MIGRATION_IDEMPOTENCY_VERIFIED")
+          PY
+
+      - name: Collect sanitized diagnostics
+        if: always()
+        run: |
+          mkdir -p ci-diagnostics
+          docker compose ps -a > ci-diagnostics/compose_ps.txt 2>&1 || true
+          for svc in backend mysql frontend; do
+            docker compose logs --no-color --tail=300 "$svc" > "ci-diagnostics/${svc}_raw.log" 2>&1 || true
+          done
+          python3 - <<'PY'
+          import glob
+          import os
+          import re
+
+          secrets = [
+              "ci-placeholder-gemini-key-not-live",
+              "ci_app_password_123",
+              "ci_root_password_123",
+              "ci-only-32-plus-character-jwt-secret-key-verification",
+              "DockerCI!UserA123",
+              "DockerCI!UserB123",
+          ]
+          token_re = re.compile(r"(Bearer\s+)[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+\.[A-Za-z0-9\-_]+")
+          url_pw_re = re.compile(r"(mysql\+pymysql://[^:]+:)[^@]+(@)")
+
+          for raw_path in glob.glob("ci-diagnostics/*_raw.log"):
+              with open(raw_path, "r", encoding="utf-8", errors="replace") as fh:
+                  text = fh.read()
+              for sec in secrets:
+                  text = text.replace(sec, "[REDACTED]")
+              text = token_re.sub(r"\1[REDACTED_JWT]", text)
+              text = url_pw_re.sub(r"\1[REDACTED]\2", text)
+              clean_path = raw_path.replace("_raw.log", ".log")
+              with open(clean_path, "w", encoding="utf-8") as fh:
+                  fh.write(text)
+              os.remove(raw_path)
+          PY
+
+      - name: Upload diagnostic logs artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docker-compose-diagnostics-${{ github.run_id }}
+          path: ci-diagnostics/
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Tear down ephemeral CI stack
         if: always()
-        run: docker compose down -v
+        run: |
+          docker compose down -v --remove-orphans || true
+          rm -rf ci-diagnostics
+          rm -f .env /tmp/ci_state.json /tmp/ready_body.json /tmp/wait_ready.sh
