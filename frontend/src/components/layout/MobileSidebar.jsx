@@ -55,7 +55,7 @@ export default function MobileSidebar() {
       {/* Drawer */}
       <aside
         aria-label="Mobile navigation"
-        className={`fixed inset-y-0 left-0 z-10 w-[260px] max-w-[85vw] border-r border-[#E2E8F0] bg-white shadow-xl transition-transform duration-200 ease-out ${
+        className={`fixed inset-y-0 left-0 z-10 w-[272px] max-w-[85vw] border-r border-[#E2E8F0] bg-white shadow-xl transition-transform duration-200 ease-out ${
           isMobileSidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >

@@ -1,8 +1,13 @@
 from sqlalchemy import Column, Integer, String, DateTime, ForeignKey, Float, Text
 from sqlalchemy.orm import declarative_base, relationship
-from datetime import datetime
+from datetime import datetime, timezone
 
 Base = declarative_base()
+
+
+def utc_now_naive() -> datetime:
+    """Return current UTC timestamp as a naive datetime for MySQL DATETIME columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 class User(Base):
     __tablename__ = 'users'
@@ -11,7 +16,7 @@ class User(Base):
     username = Column(String(50), unique=True, index=True, nullable=False)
     email = Column(String(100), unique=True, index=True, nullable=False)
     password_hash = Column(String(255), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_naive)
     last_login = Column(DateTime, nullable=True)
 
     documents = relationship("Document", back_populates="owner", cascade="all, delete-orphan")
@@ -25,7 +30,7 @@ class Document(Base):
     file_type = Column(String(10), nullable=False)
     file_size = Column(Float, nullable=False) # in MB
     page_count = Column(Integer, nullable=True)
-    upload_date = Column(DateTime, default=datetime.utcnow)
+    upload_date = Column(DateTime, default=utc_now_naive)
     user_id = Column(Integer, ForeignKey('users.id'))
 
     owner = relationship("User", back_populates="documents")
@@ -37,8 +42,8 @@ class ChatSession(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     document_id = Column(Integer, ForeignKey('documents.id'), unique=True, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_naive)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
 
     document = relationship("Document", back_populates="chat_session")
     messages = relationship("ChatMessage", back_populates="session", cascade="all, delete-orphan", order_by="ChatMessage.created_at")
@@ -51,7 +56,7 @@ class ChatMessage(Base):
     session_id = Column(Integer, ForeignKey('chat_sessions.id'), nullable=False)
     role = Column(String(20), nullable=False)  # 'user' or 'assistant'
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utc_now_naive)
 
     session = relationship("ChatSession", back_populates="messages")
     citations = relationship(

@@ -7,12 +7,11 @@ from auth.models import Base
 from api.core.security import extract_bearer_token, hash_password, verify_password
 
 
-def test_backend_modules_import_without_streamlit_runtime():
-    """Core backend modules must import cleanly without loading Streamlit."""
+def test_core_backend_modules_import_and_expose_helpers():
+    """Core backend modules must import cleanly and expose expected helpers."""
     for module_name in ["auth.auth_handler", "rag.embeddings"]:
         sys.modules.pop(module_name, None)
 
-    streamlit_was_loaded = "streamlit" in sys.modules
     auth_handler = importlib.import_module("auth.auth_handler")
     embeddings = importlib.import_module("rag.embeddings")
 
@@ -21,11 +20,9 @@ def test_backend_modules_import_without_streamlit_runtime():
     assert hasattr(embeddings, "get_embeddings")
     assert "st" not in vars(auth_handler)
     assert "st" not in vars(embeddings)
-    if not streamlit_was_loaded:
-        assert "streamlit" not in sys.modules
 
 
-def test_auth_handler_register_and_verify_without_streamlit():
+def test_auth_handler_register_and_verify():
     from auth import auth_handler
 
     engine = create_engine("sqlite:///:memory:")
@@ -90,9 +87,3 @@ def test_security_helpers():
     assert extract_bearer_token("Bearer abc.def.ghi") == "abc.def.ghi"
     assert extract_bearer_token("Basic xyz") is None
     assert extract_bearer_token(None) is None
-
-
-def test_streamlit_entrypoint_remains_importable():
-    """Existing Streamlit entrypoint and UI modules must remain intact and importable."""
-    app_module = importlib.import_module("app")
-    assert hasattr(app_module, "main")

@@ -212,6 +212,8 @@ def test_auth_me_requires_valid_jwt_and_rejects_invalid_or_expired_tokens(auth_t
     # Valid JWT
     me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert me.status_code == 200
+    assert me.headers.get("cache-control") == "no-store"
+    assert me.headers.get("pragma") == "no-cache"
     assert me.json()["email"] == "erin@example.com"
     _assert_no_sensitive_fields(me.text)
 

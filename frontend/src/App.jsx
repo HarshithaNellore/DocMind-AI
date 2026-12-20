@@ -1,4 +1,4 @@
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import { AuthProvider } from './context/AuthContext'
 import { AppProvider } from './context/AppContext'
@@ -11,6 +11,7 @@ import ChatHistory from './pages/ChatHistory'
 import Settings from './pages/Settings'
 import Login from './pages/Login'
 import Register from './pages/Register'
+import LandingPage from './pages/LandingPage'
 import NotFound from './pages/NotFound'
 
 export default function App() {
@@ -33,9 +34,8 @@ export default function App() {
           />
 
           <Routes>
-            <Route path="/" element={<Navigate to="/dashboard" replace />} />
-
             <Route element={<GuestRoute />}>
+              <Route path="/" element={<LandingPage />} />
               <Route path="/login" element={<Login />} />
               <Route path="/register" element={<Register />} />
             </Route>

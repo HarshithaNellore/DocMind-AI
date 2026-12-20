@@ -2,27 +2,25 @@
 
 DocMind AI is an AI-powered document assistant for uploading PDF, DOCX, and TXT files and asking questions about their content using retrieval-augmented generation (RAG). It is an actively developed application; review the deployment limitations below before exposing it to end users.
 
-![DocMind AI Banner](https://img.shields.io/badge/Status-Active-success) ![Python](https://img.shields.io/badge/Python-3.12-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688) ![React](https://img.shields.io/badge/React-Vite-61DAFB) ![Streamlit](https://img.shields.io/badge/Streamlit-Legacy_UI-red)
+![DocMind AI Banner](https://img.shields.io/badge/Status-Active-success) ![Python](https://img.shields.io/badge/Python-3.12-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688) ![React](https://img.shields.io/badge/React-Vite-61DAFB)
 
 ## ✨ Key Features
 
+- **Public Landing Page & Authenticated Workspace:** Dedicated public landing page (`/`) for visitors paired with protected Dashboard, Documents, Chat Workspace, Chat History, and Settings routes.
 - **Multi-Format Document Upload:** Seamlessly process PDF, DOCX, and TXT files.
-- **Intelligent RAG Pipeline:** Uses `all-MiniLM-L6-v2` local embeddings and `ChromaDB` for fast, accurate vector search.
-- **Conversational Memory:** Context-aware chat sessions.
-- **Isolated Document Chats:** Every document has its own dedicated, database-persisted chat history. The AI never mixes contexts between different documents.
-- **Account Authentication:** User registration and login backed by MySQL and `bcrypt` password hashing, with basic in-process login throttling.
-- **Modern Frontend Migration (In Progress):** A React + Vite + Tailwind CSS frontend (`frontend/`) paired with a FastAPI backend layer (`api/`) that reuses the existing Python RAG, document processing, and database modules alongside the preserved Streamlit UI (`app.py`).
+- **Intelligent RAG Pipeline:** Uses `all-MiniLM-L6-v2` local embeddings and `ChromaDB` for fast, document-isolated vector search with inline source citations.
+- **Conversational Memory:** Context-aware, database-persisted chat sessions with restored historical citations.
+- **Account Authentication:** JWT authentication backed by MySQL and `bcrypt` password hashing, `Cache-Control: no-store` on auth responses, and sliding-window rate limiting.
 
 ## 🛠️ Technology Stack
 
-- **React Frontend:** React, Vite, Tailwind CSS, React Router DOM, Axios, Lucide React, React Hot Toast
+- **Frontend:** React, Vite, Tailwind CSS, React Router DOM, Axios, Lucide React, React Hot Toast
 - **API Layer:** FastAPI, Uvicorn, Pydantic Settings
-- **Legacy UI (Preserved):** Streamlit, custom CSS
 - **Backend/LLM Engine:** LangChain, Google Gemini API (`gemini-3.6-flash`)
-- **Vector Database:** ChromaDB (local persistent storage for development)
-- **Relational Database:** MySQL (User Auth, Metadata, Chat Session persistence)
-- **Embeddings:** HuggingFace `sentence-transformers`
-- **Document Processing:** PyMuPDF (fitz), python-docx
+- **Vector Database:** ChromaDB (persistent storage per user collection)
+- **Relational Database:** MySQL + SQLAlchemy + Alembic migrations
+- **Embeddings:** HuggingFace `sentence-transformers` (`all-MiniLM-L6-v2`, CPU-only PyTorch in production Docker)
+- **Document Processing:** PyMuPDF, python-docx
 
 ## 🔄 How React, FastAPI, and Python Modules Communicate
 
@@ -42,8 +40,8 @@ React Frontend (http://localhost:5173)
 
 - React sends API requests to `/api/*` via Axios (`frontend/src/services/api.js`).
 - During local development, Vite proxies `/api/*` requests to FastAPI on `http://localhost:8000` (`frontend/vite.config.js`).
-- FastAPI delegates business operations directly to `auth/`, `document_processing/`, and `rag/` without duplicating RAG or database logic in JavaScript.
-- The original Streamlit app (`app.py`) continues to use the same shared Python modules.
+- In Docker Compose, unprivileged Nginx (`nginx.conf`) serves the React bundle and proxies `/api/*` to FastAPI with forwarded IP headers (`--proxy-headers`).
+- FastAPI delegates business operations directly to `auth/`, `document_processing/`, and `rag/`.
 
 ## 🚀 Installation & Setup
 
@@ -67,9 +65,15 @@ python -m venv .venv
 # On macOS/Linux:
 # source .venv/bin/activate
 
+# Optional CPU-only PyTorch (smaller/faster install without CUDA wheels):
+pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.10.0,<3.0.0"
+
+# Production runtime dependencies:
 pip install -r requirements.txt
+
+# Development & test dependencies (includes pytest, httpx, PyYAML):
+pip install -r requirements-dev.txt
 ```
-*(Note: Windows users may also need to run `pip install torchvision` to resolve optional dependency warnings from the transformers library).*
 
 ### 4. Install Frontend Dependencies
 ```bash
@@ -109,9 +113,10 @@ CREATE DATABASE docmind_db;
 
 ## ▶️ Running the Application
 
-### Option A: FastAPI + React Frontend (New Architecture)
+### Option A: Local Development (FastAPI + React)
 Start the FastAPI backend from the repository root (with `.venv` activated):
 ```bash
+python -m auth.migrate
 uvicorn api.main:app --reload --port 8000
 ```
 
@@ -120,7 +125,7 @@ In a second terminal, start the React development server:
 cd frontend
 npm run dev
 ```
-- React Frontend: `http://localhost:5173`
+- Public Landing & React App: `http://localhost:5173`
 - FastAPI Interactive Docs (development only): `http://localhost:8000/api/docs`
 
 ### Checking API Health
@@ -139,13 +144,7 @@ With FastAPI running on port `8000`:
   - Returns `200 OK` with `"status": "ready"` when MySQL, ChromaDB, and the preloaded `all-MiniLM-L6-v2` embedding singleton are healthy.
   - Returns `503 Service Unavailable` with `"status": "not_ready"` when any required dependency is unavailable.
 
-### Option B: Legacy Streamlit Application (Preserved)
-```bash
-streamlit run app.py
-```
-The Streamlit application will be available at `http://localhost:8501`.
-
-### Option C: Docker Compose (Production-Oriented Stack)
+### Option B: Docker Compose (Production-Oriented Stack)
 
 #### Prerequisites
 - Docker Engine `24+` and Docker Compose v2 (`docker compose version`)
@@ -206,23 +205,64 @@ alembic history
 alembic upgrade head
 ```
 
-### Backup & Rollback Procedure
-1. **Back up MySQL before upgrading:**
+### Backup, Restore & Recovery Procedure
+
+> **Important:** Replace `<project>` with your Docker Compose project prefix from `docker volume ls` (for example, `docmindai` yields `docmindai_docmind_data` and `docmindai_mysql_data`). Always test restores against a **temporary** database/directory before touching live data.
+
+1. **Back up MySQL (online consistent snapshot via `--single-transaction`):**
    ```bash
-   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root --single-transaction "$MYSQL_DATABASE"' > backup_$(date +%Y%m%d_%H%M%S).sql
+   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root --single-transaction --routines --triggers "$MYSQL_DATABASE"' > backup_$(date +%Y%m%d_%H%M%S).sql
    ```
-2. **Back up persistent uploads and ChromaDB volumes:**
+   *(Verified in Phase 8.5 against a live Compose stack and restored into a temporary database with matching row counts for `users`, `documents`, `chat_sessions`, `chat_messages`, `chat_citations`, and `alembic_version`.)*
+
+2. **Restore MySQL:**
    ```bash
-   docker run --rm -v docmind_data:/data -v "${PWD}":/backup alpine tar czf /backup/docmind_data_$(date +%Y%m%d_%H%M%S).tar.gz -C /data .
+   # Stop backend writers first during a live restore
+   docker compose stop backend
+   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' < backup_YYYYMMDD_HHMMSS.sql
+   docker compose start backend
    ```
-3. **Rollback schema / data if needed:**
+   *Limitation:* `--single-transaction` is consistent for InnoDB tables; MySQL DDL running concurrently with `mysqldump` should be avoided. For point-in-time recovery, enable binary logs separately.
+
+3. **Back up ChromaDB and uploaded files (stop backend briefly for SQLite consistency):**
    ```bash
-   # Downgrade Alembic revision if only schema rollback is needed
+   docker compose stop backend
+   docker run --rm -v <project>_docmind_data:/data -v "${PWD}":/backup alpine tar czf /backup/docmind_data_$(date +%Y%m%d_%H%M%S).tar.gz -C /data chroma_db uploads
+   docker compose start backend
+   ```
+   *(Archive creation and isolated extraction into a temporary `chromadb.PersistentClient` path verified in Phase 8.5 with matching collection and chunk IDs. Stopping `backend` avoids copying an active SQLite WAL file mid-write.)*
+
+4. **Restore ChromaDB and uploaded files:**
+   ```bash
+   docker compose stop backend
+   docker run --rm -v <project>_docmind_data:/data -v "${PWD}":/backup alpine sh -c 'rm -rf /data/chroma_db /data/uploads && tar xzf /backup/docmind_data_YYYYMMDD_HHMMSS.tar.gz -C /data && chown -R 10001:10001 /data/chroma_db /data/uploads'
+   docker compose start backend
+   ```
+   *Limitation:* Keep MySQL and `docmind_data` backups taken from the same maintenance window so `documents.id` rows match `document_id` metadata in ChromaDB and filenames in `uploads/`. Always re-verify `/api/health/ready` after restore.
+
+5. **Application Restart (preserving persistent volumes):**
+   ```bash
+   docker compose restart mysql backend
+   docker compose ps
+   curl -fsS http://localhost:8080/api/health/ready
+   ```
+
+6. **Database Migration:**
+   ```bash
+   docker compose exec -T backend python -m auth.migrate --backfill-vectors
+   docker compose exec -T backend alembic current
+   ```
+
+7. **Deployment Rollback:**
+   ```bash
+   # Roll back schema revision only (destructive if dropping chat_citations with existing rows — back up first!)
    docker compose exec -T backend alembic downgrade 0001_initial_schema
 
-   # Or restore MySQL dump from step 1
-   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' < backup_YYYYMMDD_HHMMSS.sql
+   # Roll back application code to a previous image tag / Git commit
+   git checkout <previous-stable-tag-or-commit>
+   docker compose up -d --build
    ```
+   *Limitation:* Full rollback across a destructive schema downgrade requires restoring the matching pre-upgrade MySQL dump from step 1. The backend Compose entrypoint runs `python -m auth.migrate --backfill-vectors` automatically on start, so ensure the target commit matches the database revision.
 
 ### Troubleshooting
 - **`backend` stays `starting` or `unhealthy`:** Check `docker compose logs backend` — cold downloading `all-MiniLM-L6-v2` into `HF_HOME` can take 30–60s on first start (`start_period: 60s`). Verify outbound access to HuggingFace Hub or warm the `docmind_data` volume.
@@ -232,6 +272,21 @@ alembic upgrade head
 - **Request Tracing:** Every HTTP response includes an `X-Request-ID` header (echoed if provided cleanly, or generated as a UUID4 hex). Logs include `request_id` and `user_id` (`LOG_FORMAT=text` or `json`, `LOG_LEVEL=INFO`).
 - **Legacy Vector Migration:** Pre-Phase-8 ChromaDB vectors lacking `document_id` metadata can be backfilled non-destructively in place via `python -m auth.migrate --backfill-vectors` (calling `rag.migration.backfill_document_ids(db)`).
 - **Retrieval Feature Flag:** Production defaults to `RETRIEVAL_STRATEGY=semantic` (`k=5`). Experimental `RETRIEVAL_STRATEGY=hybrid_bm25_rrf` remains gated behind configuration until validated on a larger, multi-domain benchmark showing statistically significant MRR/nDCG improvements without latency or unanswerable regressions.
+
+## 🔄 CI/CD & GHCR Image Publishing
+
+[`.github/workflows/docker-verify.yml`](.github/workflows/docker-verify.yml) runs on pull requests to `main`, pushes to `main` or `v*.*.*` tags, and manual dispatch:
+
+1. **`backend-ci`:** Installs CPU-only PyTorch + `requirements-dev.txt` and runs `pytest -v`.
+2. **`frontend-ci`:** Installs `frontend/` dependencies with `npm ci` and runs `npm run lint` + `npm run build`.
+3. **`docker-compose-verify`:** Validates `docker compose config`, builds and boots the full Compose stack against MySQL, and verifies multi-user isolation, duplicate-filename isolation, Alembic migrations, and restart persistence.
+4. **`publish-ghcr`:** Runs **only** on trusted `push` events to `main` or `v*.*.*` release tags (never on pull requests), building and pushing:
+   - `ghcr.io/<owner>/<repo>-backend`
+   - `ghcr.io/<owner>/<repo>-frontend`
+   - Tags: semantic version (`v1.2.3`, `1.2`), commit `sha-<short>`, and `latest` (on the default branch only).
+
+### Enabling GHCR Permissions in GitHub
+In your GitHub repository: **Settings → Actions → General → Workflow permissions**, ensure **Read and write permissions** is enabled (or `packages: write` in the workflow `GITHUB_TOKEN` scope is permitted by your organization) so `publish-ghcr` can push packages to `ghcr.io`.
 
 ## 🧪 Running Tests & Checks
 
@@ -247,24 +302,15 @@ npm run lint
 npm run build
 ```
 
-## 📖 Usage Guide (Streamlit UI)
-
-1. **Register/Login:** Create an account to secure your documents.
-2. **Upload:** Navigate to the Upload page and drop in your PDFs, DOCXs, or TXT files. The pipeline will automatically extract the text, chunk it, and embed it into ChromaDB.
-3. **Chat:** Navigate to the Chat page. Select a document from the dropdown to start a fresh, isolated chat session.
-4. **Summarize:** Click the "Summarize Document" button to instantly get a high-level overview of the selected file.
-5. **Manage:** View and delete your documents from the Dashboard. Deleting a document securely removes its file, vector embeddings, and entire chat history.
-
 ## Deployment notes
 
-- Configure `MYSQL_URL` and `GOOGLE_API_KEY` as environment secrets. `MYSQL_URL` is required; the app intentionally has no passwordless database fallback. `MAX_FILE_SIZE_MB` and `DOCMIND_DATA_DIR` can be set in the environment.
+- Configure `MYSQL_URL` and `GOOGLE_API_KEY` as environment secrets. `MYSQL_URL` is required; the app intentionally has no passwordless database fallback. `MAX_FILE_SIZE_MB`, `DOCMIND_DATA_DIR`, and `TRUSTED_PROXY_IPS` can be set in the environment.
 - `.env` and local data directories are ignored by Git. Never commit real credentials. Use a least-privilege database account and rotate exposed secrets.
 - In production, set `APP_ENV=production` and specify explicit `CORS_ORIGINS` origins.
 - The default ChromaDB and upload directories are local disk. They are not suitable for ephemeral or multi-instance hosts. Before deploying there, use durable shared object storage and a production vector database, plus backups and restore procedures.
-- `Base.metadata.create_all()` is currently used for local startup. Add schema migrations before evolving production databases. Back up the database before updates.
-- Basic login throttling is in process memory and resets on restart; enforce rate limits at the reverse proxy or identity provider for a multi-worker deployment.
+- Docker Compose runs Alembic migrations automatically via `python -m auth.migrate --backfill-vectors`. Always back up MySQL and `docmind_data` before upgrades.
+- Uvicorn enables `--proxy-headers` restricted to `TRUSTED_PROXY_IPS` (loopback/RFC1918 private networks by default) so Nginx forwarded IPs work for per-IP rate limiting without trusting spoofed headers from untrusted clients. In-process rate limiting resets on restart and is per-worker; add edge rate limits at the reverse proxy/WAF for multi-worker deployments.
 - Documents are sent to Google's Gemini service when users chat or request summaries. Publish a privacy/retention policy and obtain any required user consent before processing customer data.
-- This authenticated app is not a public SEO landing page. If public discovery is required, add a separate landing site with metadata and robots directives. Streamlit's usage telemetry is disabled in `.streamlit/config.toml`; configure privacy-conscious product analytics and error monitoring explicitly if needed.
 - Use an HTTPS reverse proxy, health checks, monitored logs, resource limits, and a tested backup/restore plan. The app has no dedicated offline mode; transient failures show retry guidance.
 
 ## Security note

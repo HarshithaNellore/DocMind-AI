@@ -1,6 +1,5 @@
 import { NavLink, useNavigate } from 'react-router-dom'
 import {
-  FileText,
   LogIn,
   LogOut,
   MoreHorizontal,
@@ -14,6 +13,7 @@ import { NAV_SECTIONS } from '../../utils/navigation'
 import { useAuth } from '../../hooks/useAuth'
 import { getInitials } from '../../utils/user'
 import ProfileMenu from '../common/ProfileMenu'
+import BrandLogo from '../common/BrandLogo'
 
 export default function SidebarNav({
   collapsed = false,
@@ -35,14 +35,12 @@ export default function SidebarNav({
     <div className="flex h-full flex-col bg-white">
       {/* Brand header */}
       <div
-        className={`flex h-16 shrink-0 items-center border-b border-[#E2E8F0] ${
+        className={`flex h-16 shrink-0 items-center border-b border-[#E2E8F0]/60 ${
           collapsed ? 'justify-center px-2' : 'justify-between px-4'
         }`}
       >
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#6366F1] text-white shadow-[0_1px_2px_rgba(79,70,229,0.25)]">
-            <FileText className="h-4.5 w-4.5" aria-hidden="true" />
-          </div>
+          <BrandLogo size="md" />
 
           {!collapsed && (
             <div className="min-w-0">
@@ -80,7 +78,7 @@ export default function SidebarNav({
 
       {/* Expand button when collapsed */}
       {!isMobile && collapsed && (
-        <div className="flex justify-center border-b border-[#E2E8F0] py-2">
+        <div className="flex justify-center border-b border-[#E2E8F0]/60 py-2">
           <button
             type="button"
             onClick={onToggleCollapse}
@@ -163,7 +161,7 @@ export default function SidebarNav({
       </nav>
 
       {/* Bottom user profile & logout section */}
-      <div className="shrink-0 border-t border-[#E2E8F0] p-3">
+      <div className="shrink-0 border-t border-[#E2E8F0]/60 p-3">
         <ProfileMenu
           placement="top-start"
           onNavigate={onCloseMobile}

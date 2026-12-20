@@ -60,61 +60,44 @@ const ROUTE_META_LIST = [
   {
     match: /^\/dashboard$/,
     title: 'Dashboard',
-    section: 'Main',
     description: 'Overview of your document library and workspace activity.',
   },
   {
     match: /^\/documents$/,
     title: 'Documents',
-    section: 'Main',
     description: 'Upload and manage PDF, DOCX, and TXT files in your knowledge base.',
   },
   {
     match: /^\/chat\/([^/]+)$/,
-    title: 'Conversation',
-    section: 'Chat Workspace',
-    parentPath: '/chat',
+    title: 'Chat Workspace',
     description: 'Document-isolated RAG chat session.',
   },
   {
     match: /^\/chat$/,
     title: 'Chat Workspace',
-    section: 'Main',
     description: 'Ask questions and generate summaries grounded in your documents.',
   },
   {
     match: /^\/history$/,
     title: 'Chat History',
-    section: 'Main',
     description: 'Review persisted document conversations.',
   },
   {
     match: /^\/settings$/,
     title: 'Settings',
-    section: 'Workspace',
     description: 'Account details and workspace preferences.',
   },
 ]
 
 /**
- * Resolve page title and breadcrumb segments for the active pathname.
+ * Resolve page title and description for the active pathname.
  */
 export function getRouteMeta(pathname) {
   for (const entry of ROUTE_META_LIST) {
-    const match = pathname.match(entry.match)
-    if (match) {
-      const breadcrumbs = [{ label: entry.section }]
-      if (entry.parentPath) {
-        breadcrumbs.push({ label: entry.title, path: entry.parentPath })
-        breadcrumbs.push({ label: `#${match[1]}` })
-      } else {
-        breadcrumbs.push({ label: entry.title })
-      }
-
+    if (entry.match.test(pathname)) {
       return {
-        title: entry.parentPath ? `${entry.title} #${match[1]}` : entry.title,
+        title: entry.title,
         description: entry.description,
-        breadcrumbs,
       }
     }
   }
@@ -122,6 +105,5 @@ export function getRouteMeta(pathname) {
   return {
     title: 'DocMind AI',
     description: 'Document Intelligence',
-    breadcrumbs: [{ label: 'Workspace' }, { label: 'DocMind AI' }],
   }
 }
