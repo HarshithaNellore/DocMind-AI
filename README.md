@@ -1,299 +1,305 @@
-# DocMind AI 🧠
+# DocMind AI
 
-DocMind AI is an AI-powered document assistant for uploading PDF, DOCX, and TXT files and asking questions about their content using retrieval-augmented generation (RAG). It is an actively developed application; review the deployment limitations below before exposing it to end users.
+DocMind AI is a full-stack document intelligence and conversational Retrieval-Augmented Generation (RAG) web application. Users can register an account, upload PDF, DOCX, and TXT documents into a private workspace, ask grounded questions, generate document summaries, trace answers via inline source citations, and resume persistent conversation histories.
 
-![DocMind AI Banner](https://img.shields.io/badge/Status-Active-success) ![Python](https://img.shields.io/badge/Python-3.12-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688) ![React](https://img.shields.io/badge/React-Vite-61DAFB)
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![Vite](https://img.shields.io/badge/Vite-8-646CFF?logo=vite&logoColor=white)
+![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
+![MySQL](https://img.shields.io/badge/MySQL-8.4-4479A1?logo=mysql&logoColor=white)
+![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector_Store-FF6F00)
 
-## ✨ Key Features
+---
 
-- **Public Landing Page & Authenticated Workspace:** Dedicated public landing page (`/`) for visitors paired with protected Dashboard, Documents, Chat Workspace, Chat History, and Settings routes.
-- **Multi-Format Document Upload:** Seamlessly process PDF, DOCX, and TXT files.
-- **Intelligent RAG Pipeline:** Uses `all-MiniLM-L6-v2` local embeddings and `ChromaDB` for fast, document-isolated vector search with inline source citations.
-- **Conversational Memory:** Context-aware, database-persisted chat sessions with restored historical citations.
-- **Account Authentication:** JWT authentication backed by MySQL and `bcrypt` password hashing, `Cache-Control: no-store` on auth responses, and sliding-window rate limiting.
+## Key Features
 
-## 🛠️ Technology Stack
+- **Public Landing Page & Authenticated Workspace:** Public entry page at `/` (`LandingPage.jsx`) paired with protected routes (`/dashboard`, `/documents`, `/chat`, `/chat/:conversationId`, `/history`, `/settings`) and split-screen `/login` & `/register` pages.
+- **JWT Authentication & Session Management:** Account registration and login backed by MySQL, `bcrypt` password hashing, PyJWT (`HS256` / `HS384` / `HS512`), `Cache-Control: no-store` on `/api/auth/*`, and per-IP/user sliding-window rate limiting.
+- **Multi-Format Document Ingestion:** Validates actual file contents (PDF via PyMuPDF, DOCX via python-docx, UTF-8 TXT) up to 50 MB using bounded streaming uploads.
+- **Strict User & Document Isolation:** Each user has a dedicated ChromaDB collection (`user_{user_id}_collection`) with chunks tagged by `document_id` (preventing collisions even on identical filenames) and deterministic chunk IDs (`doc_{document_id}_chunk_{chunk_idx}`).
+- **Document-Scoped Conversational RAG:** Retrieves top-5 semantic chunks (`all-MiniLM-L6-v2` embeddings, 512-char chunks with 100-char overlap) filtered to the selected document and passes conversation history to Google Gemini (`gemini-3.6-flash` default, configurable via `GEMINI_MODEL_NAME`) with bounded transient-error retries.
+- **Inline Source Citations & Persistence:** Assistant responses return supporting document name, page number (when available), chunk ID, and excerpt; citations are stored in MySQL (`chat_citations`) and restored on reload.
+- **RAG Evaluation Suite:** Dedicated `evaluation/` module with 40 synthetic test cases across 10 categories, retrieval metrics (Precision@K, Recall@K, MRR, nDCG@K), answer/grounding metrics, and reproducible JSON/Markdown reporting.
+- **Containerized Deployment & CI/CD:** Production-oriented Dockerfiles (non-root `appuser` / unprivileged `nginx`, CPU-only PyTorch), Docker Compose orchestration, Alembic schema migrations (`auth/migrate.py`), and GitHub Actions CI/CD (`.github/workflows/docker-verify.yml`).
 
-- **Frontend:** React, Vite, Tailwind CSS, React Router DOM, Axios, Lucide React, React Hot Toast
-- **API Layer:** FastAPI, Uvicorn, Pydantic Settings
-- **Backend/LLM Engine:** LangChain, Google Gemini API (`gemini-3.6-flash`)
-- **Vector Database:** ChromaDB (persistent storage per user collection)
-- **Relational Database:** MySQL + SQLAlchemy + Alembic migrations
-- **Embeddings:** HuggingFace `sentence-transformers` (`all-MiniLM-L6-v2`, CPU-only PyTorch in production Docker)
-- **Document Processing:** PyMuPDF, python-docx
+---
 
-## 🔄 How React, FastAPI, and Python Modules Communicate
+## Architecture & Technology Stack
 
 ```text
-React Frontend (http://localhost:5173)
-  └── Axios client (frontend/src/services/api.js, VITE_API_BASE_URL=/api)
-        └── Vite dev proxy (/api -> http://localhost:8000)
+Browser (http://localhost:8080 in Docker | http://localhost:5173 in Vite dev)
+  └── React 19 + Vite + Tailwind CSS + Axios (frontend/)
+        └── Nginx Reverse Proxy (nginx.conf) or Vite Dev Proxy (/api -> :8000)
               └── FastAPI API Layer (api/main.py)
-                    ├── api/routers/        (HTTP endpoints & validation)
-                    ├── api/schemas/        (Pydantic request/response models)
-                    ├── api/services/       (Integration layer)
-                    └── Existing Python Business Logic (preserved)
-                          ├── auth/                (MySQL + SQLAlchemy + bcrypt)
-                          ├── document_processing/ (PyMuPDF, python-docx, chunking)
-                          └── rag/                 (ChromaDB, all-MiniLM-L6-v2, Gemini)
+                    ├── api/routers/        (auth, documents, chat, health)
+                    ├── api/services/       (business orchestration & transactions)
+                    ├── api/core/           (config, JWT security, rate limiting)
+                    └── Core Python Modules
+                          ├── auth/                (SQLAlchemy, MySQL pool, bcrypt, Alembic)
+                          ├── document_processing/ (PyMuPDF, python-docx, RecursiveCharacterTextSplitter)
+                          ├── rag/                 (HuggingFace all-MiniLM-L6-v2, ChromaDB, Gemini)
+                          └── utils/               (structured JSON/text logging with X-Request-ID)
 ```
 
-- React sends API requests to `/api/*` via Axios (`frontend/src/services/api.js`).
-- During local development, Vite proxies `/api/*` requests to FastAPI on `http://localhost:8000` (`frontend/vite.config.js`).
-- In Docker Compose, unprivileged Nginx (`nginx.conf`) serves the React bundle and proxies `/api/*` to FastAPI with forwarded IP headers (`--proxy-headers`).
-- FastAPI delegates business operations directly to `auth/`, `document_processing/`, and `rag/`.
+| Layer | Technologies |
+|---|---|
+| **Frontend** | React 19, Vite 8, Tailwind CSS 4, React Router DOM 7, Axios, Lucide React, React Hot Toast |
+| **Backend API** | FastAPI, Uvicorn (`--proxy-headers`), Pydantic Settings, PyJWT, python-multipart |
+| **Relational DB** | MySQL 8.4, SQLAlchemy 2, PyMySQL, Alembic |
+| **Vector Store & Embeddings** | ChromaDB (`PersistentClient`), `langchain-huggingface`, `sentence-transformers` (`all-MiniLM-L6-v2`), CPU-only PyTorch (`Dockerfile.backend`) |
+| **LLM & Orchestration** | LangChain, `langchain-google-genai` (Google Gemini API) |
+| **Document Parsing** | PyMuPDF (`fitz`), `python-docx` |
+| **Infrastructure & CI** | Docker, Docker Compose, unprivileged Nginx 1.27, GitHub Actions + GHCR |
 
-## 🚀 Installation & Setup
+---
 
-### 1. Prerequisites
-- Python 3.10+ (Python 3.12 recommended)
-- Node.js 20+ and npm (for the React frontend)
-- MySQL Server installed and running locally (or remotely)
-- A Google Gemini API Key (Get one from [Google AI Studio](https://aistudio.google.com/))
+## Project Structure
 
-### 2. Clone the Repository
+```text
+DocMind AI/
+├── alembic/                    # Alembic environment and schema migrations (0001, 0002)
+├── alembic.ini                 # Alembic configuration
+├── api/
+│   ├── core/                   # Settings validation, JWT helpers, rate limiter
+│   ├── dependencies/           # Request-scoped DB session & get_current_user
+│   ├── routers/                # /api/auth, /api/documents, /api/chat, /api/health
+│   ├── schemas/                # Pydantic request/response contracts
+│   ├── services/               # Auth, document, chat, and health service layers
+│   └── main.py                 # FastAPI app factory, lifespan, middleware, security headers
+├── auth/
+│   ├── auth_handler.py         # Input validation & credential verification
+│   ├── database.py             # SQLAlchemy engine, pooling, CRUD helpers
+│   ├── migrate.py              # Idempotent Alembic + Chroma document_id backfill CLI
+│   └── models.py               # User, Document, ChatSession, ChatMessage, ChatCitation
+├── config/
+│   └── settings.py             # Environment-driven backend configuration & constants
+├── document_processing/
+│   ├── chunker.py              # Text splitting (512 chars, 100 overlap)
+│   ├── loaders.py              # PDF, DOCX, TXT extraction
+│   └── processor.py            # Ingestion pipeline (MySQL + ChromaDB + cleanup)
+├── evaluation/
+│   ├── dataset/                # Controlled synthetic documents & 40-case benchmark
+│   ├── metrics/                # Retrieval & answer/grounding evaluators
+│   ├── reports/                # Evaluation outputs & comparison reports
+│   ├── cli.py                  # Evaluation CLI runner
+│   └── runner.py               # Experiment & RAG evaluation orchestration
+├── frontend/
+│   ├── public/                 # Static favicon
+│   └── src/
+│       ├── assets/             # Bundled brand logo & auth illustrations
+│       ├── components/         # Layout, auth route guards, landing & common UI components
+│       ├── context/            # AuthContext & AppContext
+│       ├── hooks/              # useAuth, useApp
+│       ├── pages/              # LandingPage, Login, Register, Dashboard, Documents, ChatWorkspace, ChatHistory, Settings, NotFound
+│       ├── services/           # Axios client & API modules
+│       └── utils/              # Error parsing, formatting, navigation metadata
+├── rag/
+│   ├── chain.py                # Grounded QA & summary chains + transient Gemini retry
+│   ├── embeddings.py           # Thread-safe all-MiniLM-L6-v2 singleton
+│   ├── migration.py            # Safe legacy vector document_id backfill & reindex
+│   ├── retriever.py            # Document-scoped ChromaDB retriever (+ optional BM25 RRF flag)
+│   └── vector_store.py         # User-isolated ChromaDB collection & deletion helpers
+├── tests/                      # Backend & evaluation pytest suite
+├── utils/
+│   └── logger.py               # Request-ID & user-ID context-aware text/JSON logger
+├── .github/workflows/
+│   └── docker-verify.yml       # Backend CI, Frontend CI, Compose E2E, GHCR publish
+├── Dockerfile.backend          # Non-root Python 3.12-slim + CPU-only PyTorch image
+├── Dockerfile.frontend         # Multi-stage Node 22 build -> unprivileged Nginx 1.27
+├── docker-compose.yml          # MySQL 8.4 + FastAPI backend + Nginx frontend
+├── nginx.conf                  # SPA routing, /api proxy, security headers, 55 MB cap
+├── requirements.txt            # Production Python dependencies
+├── requirements-dev.txt        # Development & test Python dependencies
+└── .env.example                # Environment variable template
+```
+
+---
+
+## Prerequisites
+
+- **Local Development:**
+  - Python `3.12` (recommended)
+  - Node.js `20+` (`22` recommended) and `npm`
+  - MySQL `8.x` server running locally or remotely
+  - A Google Gemini API key from [Google AI Studio](https://aistudio.google.com/)
+- **Docker Compose Deployment:**
+  - Docker Engine `24+` and Docker Compose v2 (`docker compose version`)
+  - A Google Gemini API key
+
+---
+
+## Local Setup
+
+### 1. Clone the Repository
 ```bash
-git clone https://github.com/YOUR_USERNAME/docmind-ai.git
-cd docmind-ai
+git clone https://github.com/HarshithaNellore/DocMind-AI.git
+cd DocMind-AI
 ```
+
+### 2. Configure Environment Variables
+Copy the templates and fill in your credentials (never commit `.env` files):
+
+```bash
+cp .env.example .env
+cp frontend/.env.example frontend/.env
+```
+
+Edit `.env` at the repository root (see [Environment Variable Configuration](#environment-variable-configuration) below). Ensure `MYSQL_URL` points to an existing MySQL database (e.g., `CREATE DATABASE docmind_db;`).
 
 ### 3. Install Backend Dependencies
 ```bash
 python -m venv .venv
-# On Windows (Command Prompt):
+# Windows (PowerShell):
+.\.venv\Scripts\Activate.ps1
+# Windows (Command Prompt):
 .venv\Scripts\activate.bat
-# On macOS/Linux:
-# source .venv/bin/activate
+# macOS / Linux:
+source .venv/bin/activate
 
-# Optional CPU-only PyTorch (smaller/faster install without CUDA wheels):
+# Recommended: install CPU-only PyTorch first to avoid large CUDA downloads
 pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.10.0,<3.0.0"
 
-# Production runtime dependencies:
-pip install -r requirements.txt
-
-# Development & test dependencies (includes pytest, httpx, PyYAML):
+# Install production + dev/test dependencies
 pip install -r requirements-dev.txt
 ```
 
-### 4. Install Frontend Dependencies
+### 4. Initialize Database Schema
+```bash
+python -m auth.migrate
+```
+
+### 5. Install Frontend Dependencies
 ```bash
 cd frontend
-npm install
+npm ci
 cd ..
 ```
 
-### 5. Configuration
-Create a `.env` file in the root directory based on `.env.example`:
+---
 
+## Environment Variable Configuration
+
+All variables are documented in [`.env.example`](.env.example) and [`frontend/.env.example`](frontend/.env.example).
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `GOOGLE_API_KEY` | Yes | — | Google Gemini API key |
+| `MYSQL_URL` | Yes (local) | — | SQLAlchemy URL, e.g. `mysql+pymysql://docmind_app:pass@localhost:3306/docmind_db` |
+| `MYSQL_DATABASE` | Compose | `docmind_db` | MySQL database name for Compose |
+| `MYSQL_USER` | Compose | `docmind_app` | MySQL application user for Compose |
+| `MYSQL_PASSWORD` | Compose | — | MySQL user password (avoid unescaped `@`, `:`, `/`, `#`, `?`, `%`) |
+| `MYSQL_ROOT_PASSWORD` | Compose | — | MySQL root password for Compose |
+| `JWT_SECRET_KEY` | Prod: Yes | Ephemeral in dev | Strong 32+ character secret for signing JWTs |
+| `JWT_ALGORITHM` | No | `HS256` | Allowed: `HS256`, `HS384`, `HS512` |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | No | `60` | JWT expiration window in minutes |
+| `APP_ENV` | No | `development` | `development`, `production`, or `test` |
+| `CORS_ORIGINS` | Prod: Yes | `http://localhost:5173,http://127.0.0.1:5173` (dev) | Comma-separated explicit origins (wildcards rejected in production) |
+| `TRUSTED_PROXY_IPS` | No | `127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Trusted reverse-proxy CIDRs for Uvicorn `--proxy-headers` |
+| `GEMINI_MODEL_NAME` | No | `gemini-3.6-flash` | Gemini model ID (can override e.g. `gemini-3.5-flash-lite`) |
+| `GEMINI_TIMEOUT_SECONDS` | No | `45` | Upstream LLM request timeout (min 5s) |
+| `GEMINI_MAX_RETRIES` | No | `2` | Bounded exponential backoff retries for transient LLM errors (`0–5`) |
+| `PRELOAD_EMBEDDINGS` | No | `true` | Preload `all-MiniLM-L6-v2` during API startup |
+| `RETRIEVAL_STRATEGY` | No | `semantic` | `semantic` (production default) or `hybrid_bm25_rrf` (experimental) |
+| `MAX_FILE_SIZE_MB` | No | `50` | Maximum upload size (`1–50` MB) |
+| `DOCMIND_DATA_DIR` | No | `data` | Directory for `uploads/`, `chroma_db/`, and HuggingFace cache |
+| `LOG_LEVEL` / `LOG_FORMAT` | No | `INFO` / `text` | `DEBUG\|INFO\|WARNING\|ERROR` and `text\|json` |
+| `RATE_LIMIT_ENABLED` | No | `true` | Enable in-process sliding-window rate limiting |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | No | `20` | Auth endpoint limit per IP/minute |
+| `RATE_LIMIT_UPLOAD_PER_MINUTE` | No | `20` | Upload endpoint limit per user/minute |
+| `RATE_LIMIT_CHAT_PER_MINUTE` | No | `30` | Chat & summarize limit per user/minute |
+| `FRONTEND_PORT` | No | `8080` | Host port mapped to Nginx in Compose |
+| `VITE_API_BASE_URL` | Frontend | `/api` | API base URL used by Axios |
+| `VITE_AUTH_REQUIRED` | Frontend | `true` | Enforce client-side route guards (`ProtectedRoute`) |
+
+---
+
+## Running the Application
+
+### Option 1: Local Development (FastAPI + React)
+Start the FastAPI backend from the repository root:
 ```bash
-# .env
-GOOGLE_API_KEY="your_gemini_api_key_here"
-MYSQL_URL="mysql+pymysql://docmind_app:YOUR_PASSWORD@localhost:3306/docmind_db"
-MAX_FILE_SIZE_MB=50
-DOCMIND_DATA_DIR=data
-
-# FastAPI configuration
-APP_ENV=development
-CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
-JWT_SECRET_KEY=replace_with_a_long_random_secret
-```
-
-Optional frontend environment variables can be placed in `frontend/.env` based on `frontend/.env.example`:
-```bash
-VITE_API_BASE_URL=/api
-VITE_AUTH_REQUIRED=false
-```
-
-### 6. Database Setup
-Create the MySQL database if it doesn't exist:
-```sql
-CREATE DATABASE docmind_db;
-```
-*(The application builds the necessary tables on startup via `auth/database.py`.)*
-
-## ▶️ Running the Application
-
-### Option A: Local Development (FastAPI + React)
-Start the FastAPI backend from the repository root (with `.venv` activated):
-```bash
-python -m auth.migrate
 uvicorn api.main:app --reload --port 8000
 ```
 
-In a second terminal, start the React development server:
+In a second terminal, start the Vite dev server:
 ```bash
 cd frontend
 npm run dev
 ```
-- Public Landing & React App: `http://localhost:5173`
-- FastAPI Interactive Docs (development only): `http://localhost:8000/api/docs`
+- **Web App (Public Landing Page):** `http://localhost:5173`
+- **Swagger / OpenAPI Docs (development only):** `http://localhost:8000/api/docs`
 
-### Checking API Health
-With FastAPI running on port `8000`:
-- **Liveness:** `GET http://localhost:8000/api/health` (or `http://localhost:5173/api/health` via the Vite proxy)
-  ```json
-  {
-    "status": "ok",
-    "service": "DocMind AI API",
-    "version": "1.0.0",
-    "environment": "development",
-    "timestamp": "..."
-  }
-  ```
-- **Readiness (verifies MySQL, ChromaDB, and embedding model):** `GET http://localhost:8000/api/health/ready`
-  - Returns `200 OK` with `"status": "ready"` when MySQL, ChromaDB, and the preloaded `all-MiniLM-L6-v2` embedding singleton are healthy.
-  - Returns `503 Service Unavailable` with `"status": "not_ready"` when any required dependency is unavailable.
+### Option 2: Docker Compose (Recommended Production-Like Stack)
+Ensure `.env` includes `GOOGLE_API_KEY`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`, `JWT_SECRET_KEY` (32+ chars), and `CORS_ORIGINS=http://localhost:8080`:
 
-### Option B: Docker Compose (Production-Oriented Stack)
-
-#### Prerequisites
-- Docker Engine `24+` and Docker Compose v2 (`docker compose version`)
-- A valid Google Gemini API key (`GOOGLE_API_KEY`)
-
-#### Environment Setup
-Copy `.env.example` to `.env` and populate secrets cleanly (never bake secrets into Docker images or commit `.env`):
-- `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_ROOT_PASSWORD`
-- `GOOGLE_API_KEY`
-- `JWT_SECRET_KEY` (32+ random characters in `APP_ENV=production`)
-- `CORS_ORIGINS=http://localhost:8080`
-- `PRELOAD_EMBEDDINGS=true` (eagerly loads `all-MiniLM-L6-v2` on startup)
-
-#### Startup & Shutdown Commands
 ```bash
-# Validate Compose syntax
-docker compose config -q
+# Validate Compose configuration
+docker compose config --quiet
 
-# Build images and start MySQL, FastAPI backend (runs migrations automatically), and Nginx frontend
-docker compose up --build -d
+# Build images and start MySQL, FastAPI (runs Alembic + vector backfill automatically), and Nginx
+docker compose up -d --build
 
-# Check container status, logs, and health
+# Check container status and logs
 docker compose ps
 docker compose logs -f backend
-
-# Stop containers while PRESERVING MySQL and document/vector volumes
-docker compose down
 ```
-> **Warning:** Never run `docker compose down -v` against production or real user data — `-v` permanently deletes `mysql_data` and `docmind_data` volumes.
+- **Application URL:** `http://localhost:8080`
+- **Nginx Liveness:** `http://localhost:8080/nginx-health`
+- **API Readiness:** `http://localhost:8080/api/health/ready`
+- **Stop containers (preserving `mysql_data` and `docmind_data` volumes):**
+  ```bash
+  docker compose down
+  ```
+> **Warning:** Never run `docker compose down -v` on environments with data you want to keep — `-v` permanently deletes `mysql_data` and `docmind_data`.
 
-- React Frontend (unprivileged Nginx on container port `8080`): `http://localhost:8080`
-- Nginx Liveness Probe: `http://localhost:8080/nginx-health`
-- API Liveness via Nginx Proxy: `http://localhost:8080/api/health`
-- API Readiness via Nginx Proxy: `http://localhost:8080/api/health/ready`
-- MySQL runs isolated on `docmind_internal` without publishing port `3306` on the host.
+---
 
-#### Persistent Volumes
-- `mysql_data` (`/var/lib/mysql`): Users, document metadata, chat sessions, chat messages, and source citations.
-- `docmind_data` (`/app/data`): Uploaded files (`/app/data/uploads`), ChromaDB vector collections (`/app/data/chroma_db`), and HuggingFace cache (`/app/data/hf_cache`).
+## API Overview
 
-## 🔍 Database Migrations, Observability & Retrieval Strategy
+All protected routes require `Authorization: Bearer <jwt_access_token>`. Interactive docs are served at `/api/docs` when `APP_ENV=development` (disabled in `production`).
 
-### Safe Schema & Vector Migrations (Alembic + Backfill)
-`auth/migrate.py` (`python -m auth.migrate`) upgrades fresh databases, legacy pre-Phase-8 databases (`users`/`documents`/`chat_sessions`/`chat_messages` created via `create_all()`), and Phase 8 databases safely and idempotently without dropping existing tables or rows:
+### Health
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/api/health` | Public | Lightweight API liveness status |
+| `GET` | `/api/health/ready` | Public | Verifies MySQL, ChromaDB (`vector_store`), and preloaded `embeddings` (`200` ready / `503` not_ready) |
 
-```bash
-# Local environment
-python -m auth.migrate --backfill-vectors
+### Authentication
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `POST` | `/api/auth/register` | Public | Register account (`username`/`name`, `email`, `password` 12–72 bytes) and return JWT |
+| `POST` | `/api/auth/login` | Public | Authenticate with email + password and return JWT |
+| `GET` | `/api/auth/me` | Bearer | Return authenticated user profile |
+| `POST` | `/api/auth/logout` | Public | Stateless logout confirmation (`revoked_server_side: false`; client discards token) |
 
-# Running Docker Compose stack
-docker compose exec -T backend python -m auth.migrate --backfill-vectors
-```
+### Documents
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `POST` | `/api/documents/upload` | Bearer | Multipart upload (`pdf`, `docx`, `txt` ≤ 50 MB), extract, chunk, embed, persist metadata |
+| `GET` | `/api/documents` | Bearer | Paginated document list + library summary (`total_documents`, `total_pdf_pages`, `total_storage_mb`) |
+| `GET` | `/api/documents/{document_id}` | Bearer | Get metadata for an owned document (`404` otherwise) |
+| `DELETE` | `/api/documents/{document_id}` | Bearer | Delete owned document, its ChromaDB vectors, uploaded file, and chat session |
 
-To create or inspect Alembic revisions directly:
-```bash
-alembic current
-alembic history
-alembic upgrade head
-```
+### Chat & RAG
+| Method | Endpoint | Auth | Description |
+|---|---|---|---|
+| `GET` | `/api/chat/documents` | Bearer | List user's documents eligible for chat |
+| `GET` | `/api/chat/history` | Bearer | Paginated list of user's chat sessions |
+| `GET` | `/api/chat/{document_id}/history` | Bearer | Chronological messages and persisted citations for a document |
+| `POST` | `/api/chat/{document_id}/messages` | Bearer | Ask a question grounded in the selected document; returns answer + citations |
+| `POST` | `/api/chat/{document_id}/summarize` | Bearer | Generate a grounded summary for the selected document |
+| `DELETE` | `/api/chat/{document_id}/history` | Bearer | Clear conversation history while keeping the document and embeddings |
 
-### Backup, Restore & Recovery Procedure
+---
 
-> **Important:** Replace `<project>` with your Docker Compose project prefix from `docker volume ls` (for example, `docmindai` yields `docmindai_docmind_data` and `docmindai_mysql_data`). Always test restores against a **temporary** database/directory before touching live data.
+## Testing & Evaluation
 
-1. **Back up MySQL (online consistent snapshot via `--single-transaction`):**
-   ```bash
-   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root --single-transaction --routines --triggers "$MYSQL_DATABASE"' > backup_$(date +%Y%m%d_%H%M%S).sql
-   ```
-   *(Verified in Phase 8.5 against a live Compose stack and restored into a temporary database with matching row counts for `users`, `documents`, `chat_sessions`, `chat_messages`, `chat_citations`, and `alembic_version`.)*
-
-2. **Restore MySQL:**
-   ```bash
-   # Stop backend writers first during a live restore
-   docker compose stop backend
-   docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' < backup_YYYYMMDD_HHMMSS.sql
-   docker compose start backend
-   ```
-   *Limitation:* `--single-transaction` is consistent for InnoDB tables; MySQL DDL running concurrently with `mysqldump` should be avoided. For point-in-time recovery, enable binary logs separately.
-
-3. **Back up ChromaDB and uploaded files (stop backend briefly for SQLite consistency):**
-   ```bash
-   docker compose stop backend
-   docker run --rm -v <project>_docmind_data:/data -v "${PWD}":/backup alpine tar czf /backup/docmind_data_$(date +%Y%m%d_%H%M%S).tar.gz -C /data chroma_db uploads
-   docker compose start backend
-   ```
-   *(Archive creation and isolated extraction into a temporary `chromadb.PersistentClient` path verified in Phase 8.5 with matching collection and chunk IDs. Stopping `backend` avoids copying an active SQLite WAL file mid-write.)*
-
-4. **Restore ChromaDB and uploaded files:**
-   ```bash
-   docker compose stop backend
-   docker run --rm -v <project>_docmind_data:/data -v "${PWD}":/backup alpine sh -c 'rm -rf /data/chroma_db /data/uploads && tar xzf /backup/docmind_data_YYYYMMDD_HHMMSS.tar.gz -C /data && chown -R 10001:10001 /data/chroma_db /data/uploads'
-   docker compose start backend
-   ```
-   *Limitation:* Keep MySQL and `docmind_data` backups taken from the same maintenance window so `documents.id` rows match `document_id` metadata in ChromaDB and filenames in `uploads/`. Always re-verify `/api/health/ready` after restore.
-
-5. **Application Restart (preserving persistent volumes):**
-   ```bash
-   docker compose restart mysql backend
-   docker compose ps
-   curl -fsS http://localhost:8080/api/health/ready
-   ```
-
-6. **Database Migration:**
-   ```bash
-   docker compose exec -T backend python -m auth.migrate --backfill-vectors
-   docker compose exec -T backend alembic current
-   ```
-
-7. **Deployment Rollback:**
-   ```bash
-   # Roll back schema revision only (destructive if dropping chat_citations with existing rows — back up first!)
-   docker compose exec -T backend alembic downgrade 0001_initial_schema
-
-   # Roll back application code to a previous image tag / Git commit
-   git checkout <previous-stable-tag-or-commit>
-   docker compose up -d --build
-   ```
-   *Limitation:* Full rollback across a destructive schema downgrade requires restoring the matching pre-upgrade MySQL dump from step 1. The backend Compose entrypoint runs `python -m auth.migrate --backfill-vectors` automatically on start, so ensure the target commit matches the database revision.
-
-### Troubleshooting
-- **`backend` stays `starting` or `unhealthy`:** Check `docker compose logs backend` — cold downloading `all-MiniLM-L6-v2` into `HF_HOME` can take 30–60s on first start (`start_period: 60s`). Verify outbound access to HuggingFace Hub or warm the `docmind_data` volume.
-- **`/api/health/ready` returns `503`:** Inspect which check is `"unavailable"` (`database`, `vector_store`, or `embeddings`) without guessing; verify `MYSQL_PASSWORD` matches the initialized volume and `DOCMIND_DATA_DIR=/app/data` is writable by UID `10001`.
-- **Upload returns `413 Payload Too Large`:** Nginx sets `client_max_body_size 55m` matching `MAX_FILE_SIZE_MB=50`; ensure both match if increasing limits.
-
-- **Request Tracing:** Every HTTP response includes an `X-Request-ID` header (echoed if provided cleanly, or generated as a UUID4 hex). Logs include `request_id` and `user_id` (`LOG_FORMAT=text` or `json`, `LOG_LEVEL=INFO`).
-- **Legacy Vector Migration:** Pre-Phase-8 ChromaDB vectors lacking `document_id` metadata can be backfilled non-destructively in place via `python -m auth.migrate --backfill-vectors` (calling `rag.migration.backfill_document_ids(db)`).
-- **Retrieval Feature Flag:** Production defaults to `RETRIEVAL_STRATEGY=semantic` (`k=5`). Experimental `RETRIEVAL_STRATEGY=hybrid_bm25_rrf` remains gated behind configuration until validated on a larger, multi-domain benchmark showing statistically significant MRR/nDCG improvements without latency or unanswerable regressions.
-
-## 🔄 CI/CD & GHCR Image Publishing
-
-[`.github/workflows/docker-verify.yml`](.github/workflows/docker-verify.yml) runs on pull requests to `main`, pushes to `main` or `v*.*.*` tags, and manual dispatch:
-
-1. **`backend-ci`:** Installs CPU-only PyTorch + `requirements-dev.txt` and runs `pytest -v`.
-2. **`frontend-ci`:** Installs `frontend/` dependencies with `npm ci` and runs `npm run lint` + `npm run build`.
-3. **`docker-compose-verify`:** Validates `docker compose config`, builds and boots the full Compose stack against MySQL, and verifies multi-user isolation, duplicate-filename isolation, Alembic migrations, and restart persistence.
-4. **`publish-ghcr`:** Runs **only** on trusted `push` events to `main` or `v*.*.*` release tags (never on pull requests), building and pushing:
-   - `ghcr.io/<owner>/<repo>-backend`
-   - `ghcr.io/<owner>/<repo>-frontend`
-   - Tags: semantic version (`v1.2.3`, `1.2`), commit `sha-<short>`, and `latest` (on the default branch only).
-
-### Enabling GHCR Permissions in GitHub
-In your GitHub repository: **Settings → Actions → General → Workflow permissions**, ensure **Read and write permissions** is enabled (or `packages: write` in the workflow `GITHUB_TOKEN` scope is permitted by your organization) so `publish-ghcr` can push packages to `ghcr.io`.
-
-## 🧪 Running Tests & Checks
-
-### Backend Tests
+### Backend Automated Tests
 ```bash
 pytest -v
 ```
+Covers authentication, JWT security, document ingestion/isolation/deletion, chat & citation persistence, health/readiness probes, Alembic migrations, concurrency, production hardening, and RAG evaluation metrics.
 
 ### Frontend Lint & Build
 ```bash
@@ -302,17 +308,66 @@ npm run lint
 npm run build
 ```
 
-## Deployment notes
+### RAG Evaluation Suite
+Run retrieval and optional end-to-end RAG evaluation against the controlled 40-question dataset in `evaluation/dataset/`:
 
-- Configure `MYSQL_URL` and `GOOGLE_API_KEY` as environment secrets. `MYSQL_URL` is required; the app intentionally has no passwordless database fallback. `MAX_FILE_SIZE_MB`, `DOCMIND_DATA_DIR`, and `TRUSTED_PROXY_IPS` can be set in the environment.
-- `.env` and local data directories are ignored by Git. Never commit real credentials. Use a least-privilege database account and rotate exposed secrets.
-- In production, set `APP_ENV=production` and specify explicit `CORS_ORIGINS` origins.
-- The default ChromaDB and upload directories are local disk. They are not suitable for ephemeral or multi-instance hosts. Before deploying there, use durable shared object storage and a production vector database, plus backups and restore procedures.
-- Docker Compose runs Alembic migrations automatically via `python -m auth.migrate --backfill-vectors`. Always back up MySQL and `docmind_data` before upgrades.
-- Uvicorn enables `--proxy-headers` restricted to `TRUSTED_PROXY_IPS` (loopback/RFC1918 private networks by default) so Nginx forwarded IPs work for per-IP rate limiting without trusting spoofed headers from untrusted clients. In-process rate limiting resets on restart and is per-worker; add edge rate limits at the reverse proxy/WAF for multi-worker deployments.
-- Documents are sent to Google's Gemini service when users chat or request summaries. Publish a privacy/retention policy and obtain any required user consent before processing customer data.
-- Use an HTTPS reverse proxy, health checks, monitored logs, resource limits, and a tested backup/restore plan. The app has no dedicated offline mode; transient failures show retry guidance.
+```bash
+# Retrieval-only baseline + optimization experiments (no LLM calls required)
+python -m evaluation.cli --mode experiments
 
-## Security note
+# Full RAG evaluation (uses GOOGLE_API_KEY; optional LLM-as-a-judge)
+python -m evaluation.cli --mode full --max-rag-cases 10 --use-judge
+```
+Outputs are written to `evaluation/reports/latest_evaluation.json` and `evaluation/reports/evaluation_comparison.md`.
 
-Uploaded files are checked against the selected file type and size limit, and stored under generated internal names. This is not a malware scanning service. Keep uploads private, restrict access to storage, and define a retention/deletion policy before inviting real users.
+---
+
+## Backup, Restore & Migrations
+
+Replace `<project>` with your Compose project prefix from `docker volume ls` (for example `docmindai`). Always test restores against a temporary database/directory first.
+
+```bash
+# 1. Run schema migrations + legacy vector document_id backfill
+docker compose exec -T backend python -m auth.migrate --backfill-vectors
+
+# 2. Online MySQL backup
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysqldump -u root --single-transaction --routines --triggers "$MYSQL_DATABASE"' > backup_$(date +%Y%m%d_%H%M%S).sql
+
+# 3. Restore MySQL (stop backend writers first)
+docker compose stop backend
+docker compose exec -T mysql sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -u root "$MYSQL_DATABASE"' < backup_YYYYMMDD_HHMMSS.sql
+docker compose start backend
+
+# 4. Back up uploads & ChromaDB (stop backend briefly for SQLite WAL consistency)
+docker compose stop backend
+docker run --rm -v <project>_docmind_data:/data -v "${PWD}":/backup alpine tar czf /backup/docmind_data_$(date +%Y%m%d_%H%M%S).tar.gz -C /data chroma_db uploads
+docker compose start backend
+```
+
+### CI/CD & GHCR Publishing
+[`.github/workflows/docker-verify.yml`](.github/workflows/docker-verify.yml) runs `backend-ci` (`pytest`), `frontend-ci` (`npm run lint` + `npm run build`), and `docker-compose-verify` on pull requests and pushes to `main`. On pushes to `main` or `v*.*.*` tags, `publish-ghcr` publishes `ghcr.io/<owner>/<repo>-backend` and `ghcr.io/<owner>/<repo>-frontend` using `GITHUB_TOKEN` (requires **Read and write** workflow permissions in GitHub repository settings).
+
+---
+
+## Screenshots
+
+> Screenshots are not yet committed to the repository. Add captures under `docs/screenshots/` and link them below:
+
+| View | Placeholder |
+|---|---|
+| **Public Landing Page** | *Add `docs/screenshots/landing.png`* |
+| **Login & Register** | *Add `docs/screenshots/auth.png`* |
+| **Dashboard** | *Add `docs/screenshots/dashboard.png`* |
+| **Documents Library** | *Add `docs/screenshots/documents.png`* |
+| **Chat Workspace & Inline Citations** | *Add `docs/screenshots/chat.png`* |
+
+---
+
+## Current Limitations & Future Improvements
+
+- **Stateless JWT Logout:** Tokens are discarded client-side (`localStorage`) on sign-out without a server-side revocation list; short token lifetimes (`ACCESS_TOKEN_EXPIRE_MINUTES=60`) mitigate exposure.
+- **Single-Host Local Volumes:** Uploads and ChromaDB (`PersistentClient`) are stored on local disk/Docker volumes, suitable for single-node deployments rather than multi-replica horizontal scaling without shared object storage and a client/server vector database.
+- **In-Process Rate Limiting:** Sliding-window limits live in Python process memory and reset on restart; place an edge reverse proxy / WAF in front of Nginx for multi-worker rate enforcement and TLS termination.
+- **One Chat Session per Document:** The current schema enforces a 1:1 `ChatSession` per `Document` (`unique=True`); supporting multiple independent threads per document would require a schema migration.
+- **Synchronous Responses & Plain-Text Chat Rendering:** Chat responses wait for full Gemini completion rather than streaming over SSE, and assistant messages render as plain pre-wrapped text rather than parsed Markdown.
+- **Experimental Hybrid Retrieval:** BM25 + semantic RRF (`RETRIEVAL_STRATEGY=hybrid_bm25_rrf`) remains gated behind configuration until benchmarked on a larger multi-domain corpus.
