@@ -102,6 +102,9 @@ def create_app(settings: APISettings | None = None) -> FastAPI:
             clear_log_context()
 
         response.headers["X-Request-ID"] = request_id
+        if request.url.path.startswith(f"{resolved_settings.api_prefix}/auth"):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Pragma"] = "no-cache"
         return response
 
     application.add_middleware(

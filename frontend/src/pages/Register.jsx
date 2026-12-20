@@ -4,6 +4,7 @@ import toast from 'react-hot-toast'
 import AuthCardLayout from '../components/layout/AuthCardLayout'
 import Input from '../components/common/Input'
 import Button from '../components/common/Button'
+import registerIllustration from '../assets/register-illustration.jpg'
 import { useAuth } from '../hooks/useAuth'
 import { getApiErrorMessage } from '../utils/error'
 
@@ -79,6 +80,16 @@ export default function Register() {
     <AuthCardLayout
       title="Create your account"
       subtitle="Start using DocMind AI"
+      illustration={registerIllustration}
+      illustrationAlt="Account registration illustration"
+      illustrationTitle="Create your private knowledge space"
+      illustrationDescription="Upload PDF, DOCX, and TXT files and start grounded conversations in seconds."
+      illustrationPosition="left"
+      illustrationWidth={1470}
+      illustrationHeight={980}
+      illustrationMaxWidthClass="max-w-[540px]"
+      illustrationPanelBgClass="bg-white"
+      formPanelBgClass="bg-[#F8FAFC]/70"
       footer={
         <>
           Already have an account?{' '}

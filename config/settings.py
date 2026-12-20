@@ -28,7 +28,7 @@ CHUNK_OVERLAP = 100
 # File Upload
 MAX_FILE_SIZE_MB = int(os.getenv("MAX_FILE_SIZE_MB", "50"))
 if not 1 <= MAX_FILE_SIZE_MB <= 50:
-    raise ValueError("MAX_FILE_SIZE_MB must be between 1 and 50 to match the Streamlit server upload cap.")
+    raise ValueError("MAX_FILE_SIZE_MB must be between 1 and 50.")
 SUPPORTED_EXTENSIONS = [".pdf", ".docx", ".txt"]
 
 # Initialization

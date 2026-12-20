@@ -518,3 +518,51 @@ def test_embedding_preload_startup_and_readiness_failure_handling(tmp_path, monk
     finally:
         embeddings_module.clear_embeddings_cache()
         engine.dispose()
+
+
+def test_docker_workflow_embedded_and_dynamic_python_compile():
+    import ast
+    from pathlib import Path
+    import re
+    import textwrap
+    import yaml
+
+    workflow_path = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "docker-verify.yml"
+    workflow_raw = workflow_path.read_text(encoding="utf-8")
+    workflow_data = yaml.safe_load(workflow_raw)
+    steps = workflow_data["jobs"]["docker-compose-verify"]["steps"]
+
+    py_blocks = []
+    for step in steps:
+        run_script = step.get("run", "")
+        for match in re.finditer(r"python3? - <<'PY'\n(.*?)\n[ \t]*PY", run_script, re.S):
+            py_blocks.append(textwrap.dedent(match.group(1)))
+
+    assert len(py_blocks) == 6
+
+    sample_ctx = {
+        "textwrap": textwrap,
+        "users": {"a": {"id": 101}, "b": {"id": 102}},
+        "doc_a_id": 11,
+        "doc_b_id": 12,
+        "snap_a": {"file_path": "/app/data/uploads/101_sample.txt", "chunk_ids": ["doc_11_chunk_0"]},
+        "state": {"users": {"a": {"id": 101}, "b": {"id": 102}}},
+    }
+    target_vars = {"inspect_code", "verify_persisted", "verify_deleted_a_b_intact", "snapshot_code"}
+    compiled_dynamic: dict[str, str] = {}
+
+    for idx, block in enumerate(py_blocks):
+        tree = ast.parse(block, filename=f"<workflow_block_{idx}>")
+        compile(tree, filename=f"<workflow_block_{idx}>", mode="exec")
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                var_name = node.targets[0].id
+                if var_name in target_vars:
+                    expr = ast.Expression(body=node.value)
+                    ast.fix_missing_locations(expr)
+                    generated_src = eval(compile(expr, f"<expr_{var_name}>", "eval"), dict(sample_ctx))
+                    compile(generated_src, f"<dynamic_{var_name}>", "exec")
+                    compiled_dynamic[var_name] = generated_src
+
+    assert set(compiled_dynamic.keys()) == target_vars
+

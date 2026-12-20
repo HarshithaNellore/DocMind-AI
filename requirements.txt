@@ -1,25 +1,28 @@
-streamlit>=1.38.0,<2.0.0
-fastapi>=0.115.0,<1.0.0
-uvicorn[standard]>=0.30.0
-pydantic-settings>=2.0.0
-PyJWT>=2.9.0,<3.0.0
-python-multipart>=0.0.9
-langchain>=1.0.0,<2.0.0
+# Production API & RAG Runtime Dependencies
+fastapi>=0.168.0,<1.0.0
+uvicorn[standard]>=0.58.0,<1.0.0
+pydantic-settings>=2.16.0,<3.0.0
+PyJWT>=2.15.0,<3.0.0
+python-multipart>=0.0.30,<1.0.0
+
+# LangChain, Gemini, Embeddings & Vector Store
+langchain>=1.7.0,<2.0.0
 langchain-classic>=1.0.0,<2.0.0
 langchain-google-genai>=4.0.0,<5.0.0
-langchain-huggingface>=0.1.0,<2.0.0
+langchain-huggingface>=1.3.0,<2.0.0
 langchain-community>=0.4.0,<1.0.0
-langchain-chroma>=1.0.0,<2.0.0
-langchain-text-splitters>=1.0.0,<2.0.0
-chromadb>=0.5.0
-sentence-transformers>=3.0.0
-PyMuPDF>=1.24.0
-python-docx>=1.1.0
-bcrypt>=4.2.0
-SQLAlchemy>=2.0.0
-alembic>=1.13.0,<2.0.0
-PyMySQL>=1.1.0
-python-dotenv>=1.0.0
-watchdog>=4.0.0
-pytest>=8.0.0
-httpx>=0.27.0
+langchain-chroma>=1.2.0,<2.0.0
+langchain-text-splitters>=1.2.0,<2.0.0
+chromadb>=1.5.0,<2.0.0
+sentence-transformers>=6.0.0,<7.0.0
+
+# Document Processing
+PyMuPDF>=2.0,<3.0
+python-docx>=1.2.0,<2.0.0
+
+# Auth & Database
+bcrypt>=5.1.0,<6.0.0
+SQLAlchemy>=2.1.0,<3.0.0
+alembic>=1.20.0,<2.0.0
+PyMySQL>=1.2.0,<2.0.0
+python-dotenv>=1.2.0,<2.0.0

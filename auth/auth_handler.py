@@ -148,38 +148,6 @@ def register_and_get_user(username, email, password, db=None):
 
 
 def register_user(username, email, password, db=None):
-    """Register a user and return (success, message) for Streamlit compatibility."""
+    """Register a user and return (success, message)."""
     success, message, _user = register_and_get_user(username, email, password, db=db)
     return success, message
-
-
-def login_user(username, password):
-    """Streamlit login wrapper preserving session-state integration."""
-    import streamlit as st
-
-    user = verify_user_credentials(username, password)
-    if user:
-        st.session_state['user_id'] = user.id
-        st.session_state['username'] = user.username
-        st.session_state['authenticated'] = True
-        return True
-    return False
-
-
-def logout_user():
-    """Streamlit logout wrapper preserving session-state cleanup."""
-    import streamlit as st
-
-    for key in ['user_id', 'username', 'authenticated', 'current_chat_doc', 'chat_history', 'chat_histories']:
-        if key in st.session_state:
-            del st.session_state[key]
-    st.session_state['authenticated'] = False
-
-
-def require_auth():
-    """Decorator-like logic for Streamlit pages to ensure authentication."""
-    import streamlit as st
-
-    if not st.session_state.get('authenticated', False):
-        st.warning("Please log in to access this page.")
-        st.stop()

@@ -14,13 +14,13 @@ export default function AppLayout() {
 
       <div
         className={`flex min-h-screen flex-col transition-[padding] duration-200 ease-out ${
-          isSidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[250px]'
+          isSidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[272px]'
         }`}
       >
         <Header />
 
-        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
-          <div className="mx-auto w-full max-w-6xl">
+        <main className="flex-1 px-5 pb-8 pt-2 sm:px-7 lg:px-8">
+          <div className="w-full">
             <Outlet />
           </div>
         </main>

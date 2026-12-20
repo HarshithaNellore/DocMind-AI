@@ -1,5 +1,6 @@
 .git
 .gitignore
+.github
 .venv
 .env
 .env.*
@@ -8,11 +9,12 @@ __pycache__
 *.pyc
 *.pyo
 .pytest_cache
-.streamlit-run.*
 data/
 frontend/node_modules
 frontend/dist
 frontend/.env
 frontend/.env.*
 evaluation/reports/evaluation_*.json
+tests/
+requirements-dev.txt
 tmp_*
