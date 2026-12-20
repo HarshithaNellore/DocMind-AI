@@ -20,7 +20,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@a26af69be951a213d495a4c3e4e40c8e176e2041 # v5.6.0
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: "pip"
@@ -615,7 +615,7 @@ jobs:
         uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@74a5d142397b4f3c7a99166b15c150a8ff07203f # v3.4.0
+        uses: docker/login-action@74a5d142397b4f3c7a81961eba4e8cd7edddf772 # v3.4.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -623,7 +623,7 @@ jobs:
 
       - name: Extract metadata for backend image
         id: meta-backend
-        uses: docker/metadata-action@902fa8ec7d6ecbf8d84d57a3a06e70d4086504db # v5.7.0
+        uses: docker/metadata-action@902fa8ec7d6ecbf8d84d538b9b233a880e428804 # v5.7.0
         with:
           images: ghcr.io/${{ github.repository }}-backend
           tags: |
@@ -633,7 +633,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push backend image
-        uses: docker/build-push-action@175b3f82112a81dc8c35cb498237bd5b1c5f936a # v6.15.0
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
         with:
           context: .
           file: Dockerfile.backend
@@ -645,7 +645,7 @@ jobs:
 
       - name: Extract metadata for frontend image
         id: meta-frontend
-        uses: docker/metadata-action@902fa8ec7d6ecbf8d84d57a3a06e70d4086504db # v5.7.0
+        uses: docker/metadata-action@902fa8ec7d6ecbf8d84d538b9b233a880e428804 # v5.7.0
         with:
           images: ghcr.io/${{ github.repository }}-frontend
           tags: |
@@ -655,7 +655,7 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push frontend image
-        uses: docker/build-push-action@175b3f82112a81dc8c35cb498237bd5b1c5f936a # v6.15.0
+        uses: docker/build-push-action@471d1dc4e07e5cdedd4c2171150001c434f0b7a4 # v6.15.0
         with:
           context: .
           file: Dockerfile.frontend
