@@ -28,9 +28,10 @@ def health_check(
 def readiness_check(
     response: Response,
     db: Session = Depends(get_db),
+    settings: APISettings = Depends(get_api_settings),
 ) -> ReadinessResponse:
-    """Verify required backend infrastructure (such as MySQL connectivity) is ready."""
-    payload, is_ready = get_readiness_status(db)
+    """Verify required backend infrastructure (MySQL, ChromaDB, and embeddings) is ready."""
+    payload, is_ready = get_readiness_status(db, settings=settings)
     if not is_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
     return payload
